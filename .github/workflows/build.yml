@@ -41,7 +41,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --release --locked
-          tar -czf ${{ matrix.file }} -C target/release landrop
+          mkdir LanDrop
+          cp target/release/landrop linux/install.sh LanDrop/
+          cp assets/icon-256.png LanDrop/landrop.png
+          tar -czf ${{ matrix.file }} LanDrop
 
       - uses: actions/upload-artifact@v7
         with:
