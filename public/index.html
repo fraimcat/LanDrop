@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>LanDrop</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/client.js" defer></script>
+</head>
+<body>
+  <p id="offline" class="offline" role="status" hidden>Нет связи с компьютером. Переподключаюсь…</p>
+
+  <main id="login" hidden>
+    <h1>LanDrop</h1>
+    <form id="login-form">
+      <label for="pin">PIN-код с экрана компьютера</label>
+      <div class="pin-field">
+        <canvas id="pin-texture" aria-hidden="true"></canvas>
+        <input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" pattern="[0-9]{6}" title="6 цифр" placeholder="000000" required>
+      </div>
+      <p id="login-error" class="error" role="alert"></p>
+      <button class="solid">Войти</button>
+    </form>
+  </main>
+
+  <main id="app" hidden>
+    <header>
+      <h1>LanDrop</h1>
+      <label class="me"><span>Вы</span><input id="name" aria-label="Имя этого устройства" maxlength="40" autocomplete="off" enterkeyhint="done"></label>
+    </header>
+
+    <section class="send">
+      <h2 id="devices-title">Кому</h2>
+      <div id="devices" role="radiogroup" aria-labelledby="devices-title"></div>
+      <p id="no-devices">Пока некому. Откройте этот же адрес на ноутбуке или телефоне.</p>
+      <input id="files" type="file" multiple hidden>
+      <button id="pick" class="solid" type="button">Выбрать файлы</button>
+      <p class="hint desktop">Или перетащите их в окно</p>
+      <p id="error" class="error" role="alert"></p>
+    </section>
+
+    <div class="feed">
+      <section id="offers-section" aria-live="polite" hidden>
+        <h2>Вам отправляют</h2>
+        <ul id="offers"></ul>
+      </section>
+      <section id="transfers-section" hidden>
+        <h2>Передачи</h2>
+        <ul id="transfers"></ul>
+      </section>
+      <p id="empty">Здесь появятся файлы, которые вы отправите или получите.</p>
+    </div>
+  </main>
+
+  <iframe id="download-frame" title="Загрузка файлов" hidden></iframe>
+
+  <template id="device-template">
+    <label class="device"><input type="radio" name="device"><span></span></label>
+  </template>
+
+  <template id="transfer-template">
+    <li class="transfer">
+      <canvas aria-hidden="true"></canvas>
+      <div class="info">
+        <p class="file-name"></p>
+        <p class="meta"></p>
+        <p class="status"></p>
+      </div>
+      <p class="percent" aria-hidden="true"></p>
+      <progress class="sr-only" max="1" value="0"></progress>
+      <div class="actions">
+        <button class="accept" type="button">Принять</button>
+        <button class="cancel" type="button"></button>
+      </div>
+    </li>
+  </template>
+</body>
+</html>
