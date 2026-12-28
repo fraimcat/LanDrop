@@ -14,7 +14,7 @@ jobs:
       matrix:
         include:
           # Не latest: компьютеров с Apple Silicon у GitHub не хватает. Приложение всё равно собирается для обоих процессоров.
-          - { os: macos-26-intel, file: LanDrop-mac.zip }
+          - { os: macos-26-intel, file: LanDrop-mac.dmg }
           - { os: windows-latest, file: LanDrop-windows.exe }
           # Не latest: программа, собранная на старой системе, работает и на новых, наоборот — нет.
           - { os: ubuntu-22.04, file: LanDrop-linux.tar.gz }
@@ -32,7 +32,7 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           mac/build.sh --universal
-          ditto -c -k --keepParent target/LanDrop.app ${{ matrix.file }}
+          mac/dmg.sh ${{ matrix.file }}
       - name: Программа для Windows
         if: runner.os == 'Windows'
         run: |

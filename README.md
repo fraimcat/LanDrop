@@ -6,13 +6,13 @@
 
 ## Скачать
 
-- **Mac:** [LanDrop-mac.zip](https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-mac.zip), macOS 13.5 или новее, Apple Silicon и Intel
+- **Mac:** [LanDrop-mac.dmg](https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-mac.dmg), macOS 13.5 или новее, Apple Silicon и Intel
 - **Windows:** [LanDrop-windows.exe](https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-windows.exe), Windows 10 или новее
 - **Linux:** [LanDrop-linux.tar.gz](https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-linux.tar.gz), Ubuntu 22.04 или новее и другие системы с glibc 2.35, x86-64
 
 У программы нет платной подписи, поэтому при первом запуске система предупредит:
 
-- **Mac:** распакуйте архив, перенесите LanDrop в «Программы» и откройте. Когда macOS откажет, зайдите в «Системные настройки → Конфиденциальность и безопасность» и нажмите «Всё равно открыть».
+- **Mac:** откройте образ, перетащите LanDrop на папку Applications и запустите из «Программ». Когда macOS откажет, зайдите в «Системные настройки → Конфиденциальность и безопасность» и нажмите «Всё равно открыть».
 - **Windows:** в окне SmartScreen нажмите «Подробнее → Выполнить в любом случае».
 - **Linux:** распакуйте архив и запустите `./install.sh`: LanDrop появится в меню приложений. Можно и без установки, сразу `./landrop`.
 
