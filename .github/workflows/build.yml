@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-latest, file: LanDrop-mac.zip }
+          # Не latest: компьютеров с Apple Silicon у GitHub не хватает. Приложение всё равно собирается для обоих процессоров.
+          - { os: macos-26-intel, file: LanDrop-mac.zip }
           - { os: windows-latest, file: LanDrop-windows.exe }
           # Не latest: программа, собранная на старой системе, работает и на новых, наоборот — нет.
           - { os: ubuntu-22.04, file: LanDrop-linux.tar.gz }
