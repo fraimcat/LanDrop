@@ -122,7 +122,7 @@ impl Screen {
         let searching = self.host.app.searching();
         let ready = ui.animate("ready", if searching { 0.0 } else { 1.0 });
         // Начатую передачу сообщение не закрывает.
-        if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { elsewhere(ui, &url) } else if !searching { self.main(ui) }
+        if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { self.elsewhere(ui, &url) } else if !searching { self.main(ui) }
         if ready < 1.0 { self.splash(ui, 1.0 - ready) }
     }
 
@@ -244,7 +244,18 @@ impl Screen {
         });
     }
 
-    /// Кнопка в шапке. Пока новой версии нет, её не видно.
+    /// Вместо всего окна, когда LanDrop уже открыт на другом компьютере: у двух были бы разные списки устройств.
+    fn elsewhere(&self, ui: &mut Ui<'_>, url: &str) {
+        ui.column().fill().p(24).gap(14).items_center().justify_center().children(|ui| {
+            ui.title("LanDrop уже открыт на другом компьютере");
+            ui.text("Откройте его в браузере, чтобы передавать файлы. Это окно закроется.").muted();
+            if ui.button("Открыть в браузере").primary().large().clicked() && open::that_detached(url).is_ok() { ui.quit() }
+            ui.text(format_args!("http://landrop.local:{}", url.rsplit(':').next().unwrap_or_default())).text_sm().muted().selectable();
+            self.update(ui);
+        });
+    }
+
+    /// Кнопка обновления. Пока новой версии нет, её не видно.
     fn update(&self, ui: &mut Ui<'_>) {
         let (label, action): (_, Option<fn(&Arc<Update>)>) = match &*self.update.state.lock().unwrap() {
             State::Nothing => return,
@@ -496,16 +507,6 @@ impl Screen {
             });
         });
     }
-}
-
-/// Вместо всего окна, когда LanDrop уже открыт на другом компьютере: у двух были бы разные списки устройств.
-fn elsewhere(ui: &mut Ui<'_>, url: &str) {
-    ui.column().fill().p(24).gap(14).items_center().justify_center().children(|ui| {
-        ui.title("LanDrop уже открыт на другом компьютере");
-        ui.text("Откройте его в браузере, чтобы передавать файлы. Это окно закроется.").muted();
-        if ui.button("Открыть в браузере").primary().large().clicked() && open::that_detached(url).is_ok() { ui.quit() }
-        ui.text(format_args!("http://landrop.local:{}", url.rsplit(':').next().unwrap_or_default())).text_sm().muted().selectable();
-    });
 }
 
 /// Адрес, который можно открыть: сообщение целиком — одна ссылка.

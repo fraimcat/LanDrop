@@ -119,10 +119,16 @@ pub fn target() -> Option<PathBuf> {
 
 fn old(target: &Path) -> PathBuf { target.with_extension("old") }
 
-fn get(url: &str, redirects: u32) -> Result<ureq::http::Response<ureq::Body>> {
-    Ok(ureq::get(url).config().max_redirects(redirects).user_agent("LanDrop")
+/// Прокси из переменных среды может быть выключен, а переменные остаться: тогда идём напрямую.
+fn get(url: &str, redirects: u32) -> Result<ureq::http::Response<ureq::Body>> { get_via(ureq::Proxy::try_from_env(), url, redirects) }
+
+fn get_via(proxy: Option<ureq::Proxy>, url: &str, redirects: u32) -> Result<ureq::http::Response<ureq::Body>> {
+    let direct = proxy.is_none();
+    let response = ureq::get(url).config().proxy(proxy).max_redirects(redirects).user_agent("LanDrop")
         .timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).timeout_recv_body(Some(Duration::from_secs(3600)))
-        .build().call()?)
+        .build().call();
+    if response.is_err() && !direct { return get_via(None, url, redirects) }
+    Ok(response?)
 }
 
 /// Версия последнего релиза. Не через API: он отвечает только на 60 запросов в час с одного адреса.
@@ -242,6 +248,13 @@ mod tests {
     #[test]
     fn latest_version_comes_from_the_redirect() {
         assert_eq!(latest(&release("")).unwrap().as_deref(), Some("v9.8.7"));
+    }
+
+    #[test]
+    fn dead_proxy_is_bypassed() {
+        let closed = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap(); // порт сразу освобождается
+        let proxy = ureq::Proxy::new(&format!("http://{closed}")).unwrap();
+        assert!(get_via(Some(proxy), &format!("{}/latest", release("")), 0).unwrap().headers().contains_key("location"));
     }
 
     #[test]
