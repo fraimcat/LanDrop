@@ -63,23 +63,25 @@ button:active:not(:disabled) { transform: scale(0.98); }
 #login { display: grid; align-content: center; gap: 2rem; max-width: 25rem; min-height: 85vh; min-height: 85dvh; margin: 0 auto; padding: 1.25rem; }
 #login h1 { font-size: 2.75rem; letter-spacing: -0.045em; line-height: 1; }
 #login-form { display: grid; gap: 0.875rem; }
-.pin-field { position: relative; height: 6rem; overflow: hidden; background: var(--track); border-radius: 1.25rem; }
+.pin-field { position: relative; container-type: inline-size; height: 6rem; overflow: hidden; overflow: clip; background: var(--track); border-radius: 1.25rem; }
 .pin-field:focus-within { outline: 3px solid #5c84ff; outline-offset: 2px; }
 .pin-field canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 #pin {
   position: relative;
-  width: 100%;
+  /* Каждая цифра занимает шестую часть поля. Запас справа — чтобы последняя не прокрутила строку */
+  --gap: calc(100cqw / 6 - 1ch);
+  width: calc(100% + 2em);
   height: 100%;
-  padding: 0 0 0 0.28em;
+  padding: 0 0 0 calc(var(--gap) / 2);
   background: none;
   border: 0;
   outline: 0;
-  color: #fff;
+  color: var(--on-go);
+  caret-color: #5c84ff;
   font-size: 2.75rem;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.28em;
-  text-align: center;
+  letter-spacing: var(--gap);
 }
 
 #pin::placeholder { color: rgb(255 255 255 / 0.3); opacity: 1; }
@@ -118,6 +120,7 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 .device span { min-width: 0; overflow-wrap: anywhere; }
 .device input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
 .device:has(:checked) { background: var(--ink); color: var(--page); }
+.device:has(:checked) span::before { content: "✓ "; }
 .device:has(:focus-visible) { outline: 3px solid #5c84ff; outline-offset: 2px; }
 #no-devices { max-width: 24rem; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
 button:disabled { color: var(--soft); cursor: default; }
@@ -148,14 +151,15 @@ button:disabled { color: var(--soft); cursor: default; }
 [data-view="offer"], [data-view="ended"] { grid-template-columns: auto minmax(0, 1fr); gap: 0 0.875rem; }
 [data-view="offer"] .meta, [data-view="ended"] .meta { color: var(--soft); }
 [data-view="offer"] { padding: 1rem; background: var(--raised); }
-[data-view="offer"] canvas { width: 4rem; height: 4rem; border-radius: 0.875rem; }
+[data-view="offer"] :is(canvas, .photo) { width: 4rem; height: 4rem; border-radius: 0.875rem; }
+:is([data-view="offer"], [data-view="ended"]) > :is(canvas, .photo) { grid-area: 1 / 1; }
 [data-view="offer"] .file-name { font-size: 1.25rem; line-height: 1.2; letter-spacing: -0.02em; }
 [data-view="offer"] .actions { grid-column: 1 / -1; margin-top: 1rem; }
 [data-view="offer"] button { flex: 1; }
 [data-view="offer"] .cancel { background: color-mix(in srgb, var(--ink) 9%, transparent); }
 [data-view="ended"] { border-radius: 0; }
-[data-view="ended"] canvas { width: 3rem; height: 3rem; border-radius: 0.75rem; }
-[data-view="ended"]:not([data-status="done"]) canvas { opacity: 0.3; filter: grayscale(1); }
+[data-view="ended"] :is(canvas, .photo) { width: 3rem; height: 3rem; border-radius: 0.75rem; }
+[data-view="ended"]:not([data-status="done"]) :is(canvas, .photo) { opacity: 0.3; filter: grayscale(1); }
 [data-status="failed"] .status { color: var(--error); }
 
 /* Сообщение */
@@ -173,6 +177,8 @@ button:disabled { color: var(--soft); cursor: default; }
 [data-view="running"] { min-height: 8.5rem; padding: 1rem; background: var(--track); color: #fff; align-items: start; }
 [data-view="running"] canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 [data-view="running"] > :not(canvas, .sr-only) { position: relative; }
+/* Место на две строки, скорость и время: иначе карточка меняла бы высоту */
+[data-view="running"] .status { min-height: 2.7em; white-space: pre-line; }
 [data-view="running"] .percent { margin-left: 0.75rem; font-size: 2.75rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.045em; line-height: 0.95; }
 [data-view="running"] .actions { grid-column: 1 / -1; align-self: end; justify-content: flex-end; margin-top: 0.5rem; }
 [data-view="running"] button { min-height: 2.75rem; background: rgb(0 0 0 / 0.45); }

@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
 
+use crate::preview;
 use crate::server::{App, Download, Fail, HOST_TAB, MAX_FILES, Offer, Status};
 
 /// Сколько принимать сразу. Отправитель-браузер держит до 6 соединений с сервером, и часть из них занята.
@@ -39,6 +40,16 @@ pub fn config(name: &str) -> Option<PathBuf> { Some(dirs::config_dir()?.join("La
 fn saved_name() -> String {
     let default = if cfg!(target_os = "macos") { "Mac" } else if cfg!(windows) { "Windows" } else { "Linux" };
     config("name").and_then(|path| fs::read_to_string(path).ok()).filter(|name| !name.is_empty()).unwrap_or_else(|| default.into())
+}
+
+/// Свёрнута ли панель подключения: файл-отметка есть, если да.
+pub fn saved_collapsed() -> bool { config("collapsed").is_some_and(|path| path.exists()) }
+
+pub fn save_collapsed(collapsed: bool) {
+    let Some(path) = config("collapsed") else { return };
+    // Не сохранилось — панель просто откроется как в прошлый раз.
+    let _ = path.parent().map(fs::create_dir_all);
+    let _ = if collapsed { fs::write(path, "") } else { fs::remove_file(path) };
 }
 
 /// Имя присылает другое устройство: оно не должно увести файл из папки или оказаться недопустимым в системе.
@@ -141,7 +152,7 @@ impl Host {
         let _ = fs::write(path, self.app.view(self.device).me.name);
     }
 
-    pub fn send(&self, to: &str, paths: &[PathBuf]) -> std::result::Result<(), String> {
+    pub fn send(&self, to: &[String], paths: &[PathBuf]) -> std::result::Result<(), String> {
         let mut problem = Ok(());
         let mut chosen = Vec::new();
         for path in paths {
@@ -162,12 +173,26 @@ impl Host {
         }
         if chosen.is_empty() { return problem }
         let (paths, offers): (Vec<_>, Vec<_>) = chosen.into_iter().unzip();
+        let mut sent = vec![Vec::new(); paths.len()]; // для каждого файла — номера его передач
         let mut waiting = self.files.lock().unwrap(); // до offer: получатель может принять сразу
-        match self.app.offer(self.device, HOST_TAB, to, offers) {
-            Ok(ids) => waiting.extend(ids.into_iter().zip(paths)),
-            Err(Fail::Http(_, message)) => return Err(message),
-            Err(Fail::Abort) => {}
+        for to in to {
+            match self.app.offer(self.device, HOST_TAB, to, offers.clone()) {
+                Ok(ids) => for (i, id) in ids.into_iter().enumerate() {
+                    sent[i].push(id.clone());
+                    waiting.insert(id, paths[i].clone());
+                },
+                Err(Fail::Http(_, message)) => problem = Err(message),
+                Err(Fail::Abort) => {}
+            }
         }
+        drop(waiting);
+        // Большое фото читается заметное время, окно этого не ждёт.
+        let app = self.app.clone();
+        self.runtime.spawn_blocking(move || for (i, ids) in sent.iter().enumerate() {
+            if !offers[i].files.is_empty() || ids.is_empty() { continue }
+            let Some(png) = preview::make(&paths[i][0].0) else { continue };
+            for id in ids { app.set_preview(id, png.clone()); }
+        });
         problem
     }
 
@@ -290,7 +315,7 @@ mod tests {
         let app = App::new(Options { grace: long, answer: long, stall: long, devices: None }, |_| {});
         let [a, b] = ["a", "b"].map(|name| Host::new(app.clone(), root.join(name), Handle::current()));
         for host in [&a, &b] { tokio::spawn(host.clone().run(|| {})); }
-        let to = app.view(b.device).me.id;
+        let to = [app.view(b.device).me.id];
         let last = |host: &Host| app.view(host.device).transfers.pop().unwrap();
         let files = |host: &Host| { let mut names: Vec<_> = fs::read_dir(&host.folder).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect(); names.sort(); names };
 
@@ -354,6 +379,13 @@ mod tests {
         for id in offered { b.accept(id) }
         for _ in 0..500 { if files(&b).len() == before + 6 { break } tokio::time::sleep(Duration::from_millis(10)).await }
         assert_eq!(files(&b).iter().filter(|name| !name.starts_with('.')).count(), before + 6);
+
+        // Одна отправка двоим: каждому своя передача, оба файла целы.
+        let c = Host::new(app.clone(), root.join("c"), Handle::current());
+        a.send(&[to[0].clone(), app.view(c.device).me.id], std::slice::from_ref(&source)).unwrap();
+        for host in [&b, &c] { host.accept(last(host).id) }
+        for host in [&b, &c] { wait(host, |t| t.status == Status::Done).await }
+        assert_eq!(fs::read(c.folder.join("фото.bin")).unwrap(), [1; 1000]);
 
         assert!(a.send(&to, &[trip.join("пустая")]).unwrap_err().contains("нет файлов"));
         fs::remove_dir_all(&root).unwrap();

@@ -6,7 +6,8 @@ const myFiles = new Map(); // id передачи -> File или Blob папки
 const queue = new Set(); // принятые файлы, которые ждут окончания текущих загрузок
 const rows = new Map(); // id передачи -> элемент списка
 let state = { devices: [], transfers: [] };
-let selected = null;
+const selected = new Set(); // id устройств
+let uploading = 0;
 const starting = new Map(); // id передачи -> когда начали загрузку
 const frames = new Map(); // id передачи -> фрейм её загрузки
 
@@ -112,31 +113,61 @@ const asOffer = (item) => (item.files
   ? { offer: { name: item.name, files: item.files.map(({ path, file }) => ({ name: path, size: file.size })) }, body: new Blob(item.files.map(({ file }) => file)) }
   : { offer: { name: item.name, size: item.size }, body: item });
 
+// Кому отправлять: выбранные, которые сейчас в сети.
+function recipients() {
+  const to = state.devices.map((d) => d.id).filter((id) => selected.has(id));
+  if (!to.length) throw new Error('Сначала выберите устройство');
+  return to;
+}
+
 // items: File или папка { name, files: [{ path, file }] }
 async function sendFiles(items) {
   showError();
   if (!items.length) return;
-  if (!state.devices.some((d) => d.id === selected)) return showError(new Error('Сначала выберите устройство'));
+  const sent = items.map(() => []); // для каждого файла — номера его передач
   try {
     const offers = items.map(asOffer);
-    const { ids } = await api('/api/transfers', post({ to: selected, tab, files: offers.map(({ offer }) => offer) }));
-    ids.forEach((id, i) => myFiles.set(id, offers[i].body));
-    startUploads(); // получатель мог принять раньше, чем пришёл этот ответ
+    for (const to of recipients()) {
+      const { ids } = await api('/api/transfers', post({ to, tab, files: offers.map(({ offer }) => offer) }));
+      ids.forEach((id, i) => { myFiles.set(id, offers[i].body); sent[i].push(id); });
+      startUploads(); // получатель мог принять раньше, чем пришёл этот ответ
+    }
   } catch (err) {
     showError(err);
   }
+  previews = previews.then(() => sendPreviews(items, sent));
 }
 
-// shortcut: до двух отправок на получателя, а браузер держит до 6 соединений с сервером;
-// если понадобится слать трём и более устройствам сразу, ввести общую очередь отправок.
+let previews = Promise.resolve(); // по одной: большое фото занимает много памяти
+async function sendPreviews(items, sent) {
+  for (const [i, file] of items.entries()) {
+    if (!file.type?.startsWith('image/') || !sent[i].length) continue;
+    try {
+      const photo = await createImageBitmap(file, { resizeHeight: 256, resizeQuality: 'medium' });
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 128;
+      const side = Math.min(photo.width, photo.height);
+      canvas.getContext('2d').drawImage(photo, (photo.width - side) / 2, (photo.height - side) / 2, side, side, 0, 0, 128, 128);
+      photo.close();
+      const png = await new Promise((resolve) => { canvas.toBlob(resolve); });
+      for (const id of sent[i]) await api(`/api/transfers/${id}/preview`, { method: 'PUT', body: png });
+    } catch { /* без миниатюры останется узор */ }
+  }
+}
+
+// Браузер держит до 6 соединений с сервером: одно для событий, одно для остальных запросов.
+const UPLOADS = 4;
+
 function startUploads() {
   for (const t of state.transfers) {
     const file = myFiles.get(t.id);
-    if (!file || t.status === 'offered') continue;
+    if (!file || t.status === 'offered' || (t.status === 'waiting' && uploading >= UPLOADS)) continue;
     myFiles.delete(t.id);
     if (t.status !== 'waiting') continue;
+    uploading += 1;
     api(`/api/transfers/${t.id}/upload`, { method: 'PUT', body: file })
-      .catch(() => cancel(t.id, { unreadable: true })); // уже завершённую передачу сервер не изменит
+      .catch(() => cancel(t.id, { unreadable: true })) // уже завершённую передачу сервер не изменит
+      .finally(() => { uploading -= 1; startUploads(); });
   }
 }
 
@@ -162,8 +193,7 @@ $('folder').addEventListener('change', () => {
 async function sendText(text) {
   showError();
   try {
-    if (!state.devices.some((d) => d.id === selected)) throw new Error('Сначала выберите устройство');
-    await api('/api/text', post({ to: selected, text }));
+    for (const to of recipients()) await api('/api/text', post({ to, text }));
     return true;
   } catch (err) {
     showError(err);
@@ -358,8 +388,14 @@ function redraw() {
 }
 addEventListener('resize', redraw);
 
-const showPin = () => setTexture($('pin-texture'), TEXTURES[0], $('pin').value.length / 6);
+const PIN_TEXTURE = { cell: [6, 6], colors: ['#b5dd57', '#c9f26b', '#d6f98a'], tone: (x, y) => Math.floor(noise(x, y) * 3) };
+function showPin() {
+  const { length } = $('pin').value;
+  // Чуть дальше последней цифры: край рассыпается, а она должна целиком лежать на узоре.
+  setTexture($('pin-texture'), PIN_TEXTURE, length ? Math.min(1, (length + 0.6) / 6) : 0);
+}
 $('pin').addEventListener('input', showPin);
+showPin(); // иначе первая цифра появилась бы без анимации: узору не от чего расти
 
 // --- Отображение: всё, что пришло от других, выводится только через textContent ---
 
@@ -371,6 +407,12 @@ function formatSize(bytes) {
   return `${number(bytes)} ${units[i]}`;
 }
 
+function formatTime(seconds) {
+  if (seconds < 60) return `${seconds} с`;
+  const minutes = Math.ceil(seconds / 60);
+  return seconds < 3600 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`;
+}
+
 function statusText(t) {
   switch (t.status) {
     case 'offered':
@@ -378,7 +420,7 @@ function statusText(t) {
       if (queue.has(t.id)) return 'В очереди: начнётся после текущих';
       return isStarting(t) ? 'Начинаем…' : '';
     case 'waiting': return 'Начинаем…';
-    case 'active': return t.paused ?? `${formatSize(t.speed)}/с · передано ${formatSize(t.sent)}`;
+    case 'active': return t.paused ?? (t.speed ? `${formatSize(t.speed)}/с\nосталось ${formatTime(Math.ceil((t.size - t.sent) / t.speed))}` : 'Начинаем…');
     case 'done': return t.incoming ? 'Получено' : 'Отправлено';
     case 'rejected': return t.incoming ? 'Вы отклонили файл' : 'Получатель отклонил файл';
     default: return t.reason;
@@ -428,6 +470,9 @@ function renderTransfer(t) {
   setText(row.querySelector('.file-name'), t.name);
   setText(row.querySelector('.meta'), `${sizeText(t)} · ${t.incoming ? 'от' : 'для'}: ${t.peer}`);
   setText(row.querySelector('.status'), statusText(t));
+  const photo = row.querySelector('.photo');
+  photo.hidden = !t.preview || row.dataset.view === 'running';
+  if (t.preview && !photo.src) photo.src = `/api/transfers/${t.id}/preview`;
   const percent = t.size ? Math.floor((t.sent / t.size) * 100) : 100;
   setText(row.querySelector('.percent'), t.status === 'active' ? `${percent}%` : '');
   const progress = row.querySelector('progress');
@@ -453,16 +498,22 @@ function renderDevices() {
     if (!el) {
       el = $('device-template').content.firstElementChild.cloneNode(true);
       el.dataset.id = id;
-      const radio = el.querySelector('input');
-      radio.checked = id === selected;
-      radio.addEventListener('change', () => { selected = id; showError(); render(); });
+      const box = el.querySelector('input');
+      box.checked = selected.has(id);
+      box.addEventListener('change', () => {
+        // Ушедшие из сети забываются: вернувшись, они не должны незаметно стать получателями.
+        for (const old of selected) if (!state.devices.some((d) => d.id === old)) selected.delete(old);
+        if (box.checked) selected.add(id); else selected.delete(id);
+        showError();
+        render();
+      });
       $('devices').append(el);
     }
     setText(el.querySelector('span'), name);
   }
   for (const el of old.values()) el.remove();
   $('no-devices').hidden = state.devices.length > 0;
-  $('pick').disabled = !state.devices.some((d) => d.id === selected);
+  $('pick').disabled = !state.devices.some((d) => selected.has(d.id));
   $('pick-folder').disabled = $('pick').disabled;
   $('send-text').disabled = $('pick').disabled || !$('text').value.trim();
 }

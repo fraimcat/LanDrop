@@ -3,6 +3,8 @@
 
 mod host;
 mod notify;
+mod open;
+mod preview;
 mod server;
 #[cfg(test)]
 mod tests;
@@ -11,6 +13,7 @@ mod zip;
 
 use std::io::ErrorKind;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use qrcode::{QrCode, render::unicode::Dense1x2};
@@ -42,7 +45,10 @@ fn main() {
         unsafe { std::env::remove_var("WAYLAND_DISPLAY"); std::env::remove_var("WAYLAND_SOCKET") }
     }
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
-    let console = std::env::args().any(|a| a == "--console");
+    let (flags, files): (Vec<_>, Vec<_>) = std::env::args_os().skip(1).partition(|a| a == "--console");
+    let console = !flags.is_empty();
+    // Файлы из меню Проводника или файлового менеджера.
+    let files: Vec<PathBuf> = files.into_iter().filter_map(|file| std::path::absolute(file).ok()).filter(|file| file.exists()).collect();
     let runtime = tokio::runtime::Runtime::new().expect("не удалось запустить потоки");
 
     let listener = runtime.block_on(tokio::net::TcpListener::bind(("0.0.0.0", port))).map_err(|e| match e.kind() {
@@ -61,6 +67,8 @@ fn main() {
     };
 
     if !console {
+        if listener.is_err() && !files.is_empty() && open::hand_over(&files) { return }
+        open::add(files);
         let (waker, wake) = watch::channel(None::<cpui::Waker>);
         let server = listener.map(|listener| {
             let app = App::new(options, |_| {});

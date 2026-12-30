@@ -21,6 +21,7 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::preview;
 use crate::zip::{self, Archive};
 
 const MAX_ATTEMPTS: u32 = 5;
@@ -65,6 +66,7 @@ pub struct Options {
 }
 
 /// Предложение: файл или папка со списком (путь внутри папки, размер).
+#[derive(Clone)]
 pub struct Offer { pub name: String, pub size: u64, pub files: Vec<(String, u64)> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -104,6 +106,8 @@ struct Transfer {
     /// У папки — её файлы, у остальных пусто.
     files: Vec<(String, u64)>,
     text: Option<String>,
+    /// Миниатюра фотографии, PNG.
+    preview: Option<Bytes>,
     /// Кто из двоих убрал её из своего списка.
     hidden: Vec<usize>,
     from: usize, // номера в State::devices, устройства не удаляются
@@ -144,6 +148,8 @@ pub struct TransferView {
     /// Сообщение вместо файла.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// Есть миниатюра. Сама она не здесь: этот список рассылается дважды в секунду.
+    pub preview: bool,
     pub sent: u64,
     pub speed: u64,
     pub status: Status,
@@ -299,7 +305,7 @@ impl Transfer {
     fn new(from: usize, to: usize, tab: &str, offer: Offer) -> Transfer {
         let now = Instant::now();
         Transfer {
-            id: random_id(), name: or(clean(&offer.name, 255), "file"), size: offer.size, files: offer.files, text: None, hidden: Vec::new(), from, to, tab: tab.into(),
+            id: random_id(), name: or(clean(&offer.name, 255), "file"), size: offer.size, files: offer.files, text: None, preview: None, hidden: Vec::new(), from, to, tab: tab.into(),
             status: Status::Offered, reason: None, sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, on_receiver: false,
             start: None, cancel: CancellationToken::new(),
         }
@@ -396,7 +402,7 @@ impl App {
             me: peer(&state.devices[device]),
             devices: state.devices.iter().enumerate().filter(|(i, d)| *i != device && !d.tabs.is_empty()).map(|(_, d)| peer(d)).collect(),
             transfers: state.transfers.iter().filter(|t| (t.from == device || t.to == device) && !t.hidden.contains(&device)).map(|t| TransferView {
-                id: t.id.clone(), name: t.name.clone(), size: t.size, files: t.files.len(), text: t.text.clone(), sent: t.sent, speed: t.speed.round() as u64, status: t.status, reason: t.reason,
+                id: t.id.clone(), name: t.name.clone(), size: t.size, files: t.files.len(), text: t.text.clone(), preview: t.preview.is_some(), sent: t.sent, speed: t.speed.round() as u64, status: t.status, reason: t.reason,
                 paused: (t.status == Status::Active && t.moved_at.elapsed() > PAUSE)
                     .then_some(if t.on_receiver { "Передача стоит: ждём получателя" } else { "Передача стоит: ждём отправителя" }),
                 incoming: t.to == device,
@@ -491,18 +497,29 @@ impl App {
             found
         };
         let mut guard = DownloadGuard { app: self.clone(), id: id.clone(), left: size, delivered: None };
-        let started = tokio::select! {
-            started = &mut started => started,
-            _ = sleep(self.options.answer) => {
-                let waiting = self.lock().transfers.iter().any(|t| t.id == id && t.status == Status::Waiting);
-                if waiting { self.finish(&id, Status::Failed, Some("Отправитель не ответил")) }
-                started.await // отправитель мог начать в этот же миг, иначе здесь сразу ошибка
+        let started = loop {
+            tokio::select! {
+                started = &mut started => break started,
+                _ = sleep(self.options.answer) => {
+                    if self.is_sender_busy(&id) { continue }
+                    let waiting = self.lock().transfers.iter().any(|t| t.id == id && t.status == Status::Waiting);
+                    if waiting { self.finish(&id, Status::Failed, Some("Отправитель не ответил")) }
+                    break started.await; // отправитель мог начать в этот же миг, иначе здесь сразу ошибка
+                }
             }
         };
         let Ok(Start { chunks, delivered }) = started else { return Err(Fail::Abort) };
         guard.delivered = Some(delivered);
 
         Ok(Download { name, size, files, rest: Bytes::new(), chunks, cancel, guard })
+    }
+
+    /// Вкладка шлёт не больше нескольких файлов сразу: до этого очередь дойдёт, когда закончатся другие.
+    fn is_sender_busy(&self, id: &str) -> bool {
+        let state = self.lock();
+        let Some(t) = state.transfers.iter().find(|t| t.id == id) else { return false };
+        state.transfers.iter().any(|other| other.from == t.from && other.tab == t.tab && other.sent > 0
+            && (other.status == Status::Active || (other.status.ended() && other.moved_at.elapsed() < self.options.answer)))
     }
 
     async fn download(self: Arc<App>, id: String) -> Reply {
@@ -587,6 +604,17 @@ impl App {
             self.finish(id, Status::Canceled, Some(if is_receiver { "Отменено получателем" } else { "Отменено отправителем" }));
         }
     }
+
+    pub fn set_preview(&self, id: &str, png: Bytes) -> bool {
+        let valid = preview::is_valid(&png);
+        let mut state = self.lock();
+        let Some(t) = state.transfers.iter_mut().find(|t| t.id == id && valid) else { return false };
+        t.preview = Some(png);
+        self.push(&mut state);
+        true
+    }
+
+    pub fn preview(&self, id: &str) -> Option<Bytes> { self.lock().transfers.iter().find(|t| t.id == id)?.preview.clone() }
 
     /// Убирает законченное из списка одного устройства, у второго оно остаётся.
     pub fn hide(&self, id: &str, device: usize) {
@@ -704,12 +732,13 @@ impl App {
                 "/" => Some(("text/html; charset=utf-8", include_bytes!("../public/index.html"))),
                 "/client.js" => Some(("text/javascript; charset=utf-8", include_bytes!("../public/client.js"))),
                 "/style.css" => Some(("text/css; charset=utf-8", include_bytes!("../public/style.css"))),
+                "/icon.png" => Some(("image/png", include_bytes!("../assets/icon-256.png"))),
                 _ => None,
             };
             if let Some((content_type, body)) = file {
                 // no-store: с no-cache Safari после обновления брал старый скрипт из памяти
                 let mut res = reply(StatusCode::OK, content_type, full(body));
-                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; img-src data:; frame-ancestors 'none'"));
+                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; img-src 'self'; frame-ancestors 'none'"));
                 return Ok(res);
             }
         }
@@ -769,6 +798,15 @@ impl App {
                 self.upload(id, length, req.into_body()).await?;
                 Ok(no_content())
             }
+            (&Method::PUT, "preview", Some((true, _))) => {
+                let Ok(png) = Limited::new(req.into_body(), preview::MAX_BYTES).collect().await else { return fail(StatusCode::PAYLOAD_TOO_LARGE, "Слишком большая миниатюра") };
+                if !self.set_preview(&id, png.to_bytes()) { return fail(StatusCode::BAD_REQUEST, "Некорректная миниатюра") }
+                Ok(no_content())
+            }
+            (&Method::GET, "preview", Some((true, _) | (_, true))) => match self.preview(&id) {
+                Some(png) => Ok(reply(StatusCode::OK, "image/png", full(png))),
+                None => not_found(),
+            },
             (&Method::POST, "hide", Some((true, _) | (_, true))) => {
                 self.hide(&id, device);
                 Ok(no_content())

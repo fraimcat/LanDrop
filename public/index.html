@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>LanDrop</title>
-  <link rel="icon" href="data:,">
+  <link rel="icon" href="/icon.png">
+  <link rel="apple-touch-icon" href="/icon.png">
   <link rel="stylesheet" href="/style.css">
   <script src="/client.js" defer></script>
 </head>
@@ -33,7 +34,7 @@
 
     <section class="send">
       <h2 id="devices-title">Кому</h2>
-      <div id="devices" role="radiogroup" aria-labelledby="devices-title"></div>
+      <div id="devices" role="group" aria-labelledby="devices-title"></div>
       <p id="no-devices">Пока некому. Откройте этот же адрес на ноутбуке или телефоне.</p>
       <input id="files" type="file" multiple hidden>
       <input id="folder" type="file" webkitdirectory hidden>
@@ -63,12 +64,13 @@
   </main>
 
   <template id="device-template">
-    <label class="device"><input type="radio" name="device"><span></span></label>
+    <label class="device"><input type="checkbox"><span></span></label>
   </template>
 
   <template id="transfer-template">
     <li class="transfer">
       <canvas aria-hidden="true"></canvas>
+      <img class="photo" alt="" hidden>
       <div class="info">
         <p class="file-name"></p>
         <p class="meta"></p>

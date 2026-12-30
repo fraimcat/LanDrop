@@ -1,17 +1,23 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cpui::{Align, AppControl, Attention, Bitmap, Color, FileDialog, IconName, Options, Place, Rect, Shortcut, Sizing, Theme, Ui, Waker};
+use cpui::accesskit::Role;
+use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Sizing, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
-use crate::host::Host;
+use crate::host::{self, Host};
 use crate::notify;
+use crate::open as opened;
 use crate::server::{Fail, MAX_TEXT, Status, TransferView, View};
 
 const PANEL: f32 = 312.0;
+const MARGIN: f32 = 20.0;
+const QR: f32 = 248.0;
+/// QR-код, в который сворачивается панель подключения.
+const SMALL_QR: f32 = 52.0;
 const LIME: Color = Color::hex(0xc9f26b);
 const INK: Color = Color::hex(0x1b2705);
 const WHITE: Color = Color::hex(0xffffff);
@@ -27,8 +33,18 @@ struct Window {
 impl cpui::App for Window {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if app.windows().is_empty() { return app.quit() }
-        if self.waker.borrow().is_none() { self.waker.send_replace(Some(app.waker())); }
-        if let Ok(screen) = &mut self.server { screen.notify() }
+        if self.waker.borrow().is_none() {
+            self.waker.send_replace(Some(app.waker()));
+            if self.server.is_ok() { opened::listen(app.waker()) }
+        }
+        if let Ok(screen) = &mut self.server {
+            screen.notify();
+            let files = opened::take();
+            if !files.is_empty() {
+                screen.staged.extend(files);
+                app.focus_window(cpui::Window::MAIN);
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -46,8 +62,16 @@ pub struct Screen {
     urls: Vec<String>,
     name: String,
     text: String,
-    selected: Option<String>,
+    selected: Vec<String>,
+    /// Файлы из меню Finder или Проводника, которым ещё не выбрали получателя.
+    staged: Vec<PathBuf>,
+    /// Миниатюры по id передачи; None — не прочиталась.
+    previews: HashMap<String, Option<Bitmap>>,
     error: String,
+    /// Панель подключения свёрнута в маленький QR-код.
+    collapsed: bool,
+    /// Где в развёрнутой панели стоит QR-код: отсюда он улетает в угол и сюда возвращается.
+    qr_bottom: f32,
     /// Входящие, о которых уже известно.
     seen: HashSet<String>,
     /// Окно на переднем плане.
@@ -62,7 +86,9 @@ pub struct Screen {
 impl Screen {
     pub fn new(host: Arc<Host>, urls: Vec<String>) -> Screen {
         let name = host.app.view(host.device).me.name;
-        Screen { host, urls, name, text: String::new(), selected: None, error: String::new(), seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
+        let collapsed = !urls.is_empty() && host::saved_collapsed();
+        Screen { host, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -85,13 +111,21 @@ impl Screen {
         self.focused = ui.window_focused();
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
         let view = self.host.app.view(self.host.device);
-        ui.row().fill().p(20).gap(4).children(|ui| {
-            // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки.
-            ui.scroll().w_fill().h_fill().pr(16).gap(24).children(|ui| {
-                self.send(ui, &view);
-                self.feed(ui, &view);
+        self.previews.retain(|id, _| view.transfers.iter().any(|t| t.id == *id));
+        for t in view.transfers.iter().filter(|t| t.preview) {
+            self.previews.entry(t.id.clone()).or_insert_with(|| Bitmap::from_png(&self.host.app.preview(&t.id)?).ok());
+        }
+        // 0 — панель подключения развёрнута, 1 — свёрнута в маленький QR-код поверх содержимого.
+        let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
+        ui.stack().fill().children(|ui| {
+            ui.row().fill().p(MARGIN).pr(4.0 + (PANEL + MARGIN) * (1.0 - k)).children(|ui| {
+                // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки, снизу — чтобы конец списка выходил из-под QR-кода.
+                ui.scroll().w_fill().h_fill().pr(16).pb((SMALL_QR + 16.0) * k).gap(24).children(|ui| {
+                    self.send(ui, &view);
+                    self.feed(ui, &view);
+                });
             });
-            self.connect(ui);
+            self.connect(ui, k);
         });
         self.known(ui);
         let shown = ui.animate("drop", if ui.files_hovering() { 1.0 } else { 0.0 });
@@ -116,40 +150,43 @@ impl Screen {
         ui.column().w_fill().gap(12).children(|ui| {
             ui.heading("Кому");
             if view.devices.is_empty() {
-                ui.text("Пока некому. Откройте LanDrop на телефоне или другом компьютере: код и адрес справа.").w_fill().muted();
+                ui.text(if self.collapsed { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: нажмите на QR-код справа снизу." } else { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: код и адрес справа." }).w_fill().muted();
             }
             ui.flow().w_fill().gap(8).children(|ui| for device in &view.devices {
                 ui.key(&device.id, |ui| {
-                    let mut on = self.selected.as_ref() == Some(&device.id);
+                    let mut on = self.selected.contains(&device.id);
                     let chosen = on;
                     if ui.toggle(&mut on, &device.name).outline().large().when(chosen, |chip| chip.icon(IconName::Check)).changed() {
-                        self.selected = Some(device.id.clone());
+                        // Ушедшие из сети забываются: вернувшись, они не должны незаметно стать получателями.
+                        self.selected.retain(|id| *id != device.id && view.devices.iter().any(|d| d.id == *id));
+                        if on { self.selected.push(device.id.clone()) }
                         self.error.clear();
                     }
                 });
             });
-            let ready = view.devices.iter().any(|d| Some(&d.id) == self.selected.as_ref());
-            ui.row().w_fill().gap(8).children(|ui| {
+            let to: Vec<String> = view.devices.iter().filter(|d| self.selected.contains(&d.id)).map(|d| d.id.clone()).collect();
+            let ready = !to.is_empty();
+            if !self.staged.is_empty() { self.staged(ui, &to) } else { ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Выбрать файлы").when(ready, |b| b.primary()).large().w_fill().disabled(!ready).clicked() {
                     ui.show_file_dialog("files", FileDialog::open_files());
                 }
                 if ui.button("Папку").large().disabled(!ready).clicked() { ui.show_file_dialog("folder", FileDialog::open_folder()) }
-            });
+            }) };
             let hovering = ui.files_hovering();
             ui.text(if hovering { "Отпустите, чтобы отправить" } else { if cfg!(target_os = "macos") { "Или перетащите их в окно или вставьте: ⌘V" } else { "Или перетащите их в окно или вставьте: Ctrl+V" } }).text_sm().muted();
             let mut paths: Vec<PathBuf> = ui.dropped_files().to_vec();
             for dialog in ["files", "folder"] { paths.extend_from_slice(ui.file_dialog_result(dialog).unwrap_or_default()) }
-            if !paths.is_empty() { self.send_files(ready, &paths) }
+            if !paths.is_empty() { self.send_files(&to, &paths) }
             ui.row().w_fill().gap(8).children(|ui| {
                 // Высота с запасом: по своим расчётам библиотека показывает полосу прокрутки и у пустого поля.
                 let before = self.text.clone();
                 let field = ui.textarea(&mut self.text).multiline(2).h(56).w_fill().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка").response();
-                if field.pasted() || ui.shortcut_pressed(Shortcut::command('v')) { self.paste(ui, ready, field.pasted().then_some(before)) }
+                if field.pasted() || ui.shortcut_pressed(Shortcut::command('v')) { self.paste(ui, &to, field.pasted().then_some(before)) }
                 let tall = Theme { control_height: 56.0, ..ui.theme() };
                 let send = ui.with_theme(tall, |ui| ui.button("Отправить").disabled(!ready || self.text.trim().is_empty()).clicked());
                 if send {
                     let text = self.text.clone();
-                    self.send_text(ready, &text);
+                    self.send_text(&to, &text);
                     if self.error.is_empty() { self.text.clear() }
                 }
             });
@@ -189,7 +226,7 @@ impl Screen {
                     }
                 });
                 for t in view.transfers.iter().rev().filter(|t| !undecided(t)) {
-                    ui.key(&t.id, |ui| if let Some(text) = &t.text { self.message(ui, t, text) } else if t.status.ended() { ended(ui, t) } else { self.running(ui, t) });
+                    ui.key(&t.id, |ui| if let Some(text) = &t.text { self.message(ui, t, text) } else if t.status.ended() { self.ended(ui, t) } else { self.running(ui, t) });
                 }
             });
         }
@@ -197,7 +234,7 @@ impl Screen {
 
     fn offer(&self, ui: &mut Ui<'_>, t: &TransferView) {
         ui.column().w_fill().p(16).gap(14).rounded(20).bg_surface().children(|ui| {
-            ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 64.0); about(ui, t, "") });
+            ui.row().w_fill().gap(14).items_center().children(|ui| { self.icon(ui, t, 64.0); about(ui, t, "") });
             ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Принять").primary().w_fill().clicked() { self.host.accept(t.id.clone()) }
                 if ui.button("Отклонить").w_fill().clicked() { self.host.app.cancel(&t.id, true, false) }
@@ -205,9 +242,20 @@ impl Screen {
         });
     }
 
+    fn ended(&self, ui: &mut Ui<'_>, t: &TransferView) {
+        ui.row().w_fill().gap(14).items_center().children(|ui| { self.icon(ui, t, 48.0); about(ui, t, "") });
+    }
+
+    fn icon(&self, ui: &mut Ui<'_>, t: &TransferView, size: f32) {
+        ui.stack().w(size).h(size).rounded(size * 0.24).overflow_hidden().children(|ui| match self.previews.get(&t.id) {
+            Some(Some(photo)) => { ui.image(photo).size(size, size); }
+            _ => texture(ui, t, size, size, 1.0),
+        });
+    }
+
     /// Узор — это прогресс: он заполняет карточку слева направо.
     fn running(&self, ui: &mut Ui<'_>, t: &TransferView) {
-        const HEIGHT: f32 = 136.0;
+        const HEIGHT: f32 = 156.0;
         let part = match t.status { Status::Active if t.size > 0 => t.sent as f32 / t.size as f32, Status::Active => 1.0, _ => 0.0 };
         let shown = ui.animate("progress", part);
         ui.stack().w_fill().h(HEIGHT).rounded(20).overflow_hidden().bg(TRACK).children(|ui| {
@@ -225,58 +273,101 @@ impl Screen {
         });
     }
 
-    fn connect(&self, ui: &mut Ui<'_>) {
-        let app = &self.host.app;
-        ui.column().w(PANEL).h_fill().p(20).gap(14).rounded(24).bg_surface().items_center().justify_center().children(|ui| {
-            if let Some(url) = self.urls.first() {
-                ui.text("Отсканируйте телефоном").font_semibold();
-                qr(ui, &format!("{url}/#t={}", app.token()));
-                ui.column().w_fill().gap(3).items_center().children(|ui| {
-                    ui.text("Или откройте адрес и введите PIN").muted();
-                    for url in self.urls.iter().take(MAX_URLS) { ui.text(url).selectable(); }
+    fn collapse(&mut self, collapsed: bool) {
+        self.collapsed = collapsed;
+        host::save_collapsed(collapsed);
+    }
+
+    fn connect(&mut self, ui: &mut Ui<'_>, k: f32) {
+        let scale = ui.scale_factor();
+        // До целых пикселей: иначе QR-код в движении рябит.
+        let mix = |from: f32, to: f32| ((from + (to - from) * k) * scale).round() / scale;
+        let height = ui.window_size().1 - 2.0 * MARGIN;
+        let link = self.urls.first().map(|url| format!("{url}/#t={}", self.host.app.token()));
+        ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(mix(PANEL, SMALL_QR)).h(mix(height, SMALL_QR)).rounded(mix(24.0, 12.0)).overflow_hidden().bg_surface().children(|ui| {
+            if k < 1.0 { self.details(ui, height, k, link.as_deref()) }
+            if let Some(link) = link.filter(|_| k > 0.0) {
+                ui.stack().absolute().bottom(mix(self.qr_bottom, 0.0)).right(mix((PANEL - QR) / 2.0, 0.0)).children(|ui| {
+                    let code = qr(ui, &link, k, true);
+                    if code.hovered() { ui.set_cursor(CursorIcon::Pointer) }
+                    if self.collapsed { ui.tooltip(&code, "Показать QR-код, адрес и PIN") }
+                    if code.clicked() || ui.key_pressed_on(&code, Key::Enter) || ui.key_pressed_on(&code, Key::Space) { self.collapse(!self.collapsed) }
                 });
-            } else {
-                ui.text("Локальная сеть не найдена. Подключитесь к Wi-Fi или кабелю и откройте LanDrop заново.").w_fill().text_align(Align::Center);
             }
-            pin(ui, &app.pin);
-            ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
-            if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
         });
     }
 
-    fn send_files(&mut self, ready: bool, paths: &[PathBuf]) {
-        let sent = match &self.selected {
-            Some(to) if ready => self.host.send(to, paths),
-            _ => Err("Сначала выберите устройство".into()),
-        };
+    /// Развёрнутая панель. Стоит на месте, пока рамка вокруг неё сжимается, и быстро гаснет.
+    fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, link: Option<&str>) {
+        let app = self.host.app.clone();
+        ui.stack().absolute().bottom(0).right(0).w(PANEL).h(height).opacity((1.0 - k * 2.5).max(0.0)).children(|ui| {
+            ui.column().fill().p(20).gap(14).items_center().justify_center().children(|ui| {
+                if let Some(link) = link {
+                    ui.text("Отсканируйте телефоном").font_semibold();
+                    // В движении сам QR-код летит поверх панели, а здесь — его пустое место.
+                    let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
+                    if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
+                    ui.column().w_fill().gap(3).items_center().children(|ui| {
+                        ui.text("Или откройте адрес и введите PIN").muted();
+                        for url in self.urls.iter().take(MAX_URLS) { ui.text(url).selectable(); }
+                    });
+                } else {
+                    ui.text("Локальная сеть не найдена. Подключитесь к Wi-Fi или кабелю и откройте LanDrop заново.").w_fill().text_align(Align::Center);
+                }
+                pin(ui, &app.pin);
+                ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
+                if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
+            });
+            if link.is_some() {
+                ui.stack().absolute().top(12).right(12).children(|ui| {
+                    if ui.button("Свернуть").icon(IconName::Shrink).icon_only().tooltip("Свернуть").small().ghost().clicked() { self.collapse(true) }
+                });
+            }
+        });
+    }
+
+    /// Вместо кнопок выбора, пока файлы из меню ждут получателя.
+    fn staged(&mut self, ui: &mut Ui<'_>, to: &[String]) {
+        let name = self.staged[0].file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let rest = self.staged.len() - 1;
+        ui.text(if rest > 0 { format!("{name} и ещё {rest}") } else { name }).w_fill().font_semibold().truncate();
+        ui.row().w_fill().gap(8).children(|ui| {
+            let label = if to.is_empty() { "Выберите, кому отправить" } else { "Отправить" };
+            if ui.button(label).when(!to.is_empty(), |b| b.primary()).large().w_fill().disabled(to.is_empty()).clicked() {
+                let files = std::mem::take(&mut self.staged);
+                self.send_files(to, &files);
+            }
+            if ui.button("Отменить").large().clicked() { self.staged.clear() }
+        });
+    }
+
+    fn send_files(&mut self, to: &[String], paths: &[PathBuf]) {
+        let sent = if to.is_empty() { Err("Сначала выберите устройство".into()) } else { self.host.send(to, paths) };
         self.error = sent.err().unwrap_or_default();
     }
 
-    fn send_text(&mut self, ready: bool, text: &str) {
-        self.error = match &self.selected {
-            Some(to) if ready => match self.host.app.send_text(self.host.device, to, text) {
-                Err(Fail::Http(_, message)) => message,
-                _ => String::new(),
-            },
-            _ => "Сначала выберите устройство".into(),
-        };
+    fn send_text(&mut self, to: &[String], text: &str) {
+        self.error = if to.is_empty() { "Сначала выберите устройство".into() } else { String::new() };
+        for to in to {
+            if let Err(Fail::Http(_, message)) = self.host.app.send_text(self.host.device, to, text) { self.error = message }
+        }
     }
 
     /// Отправляет то, что лежит в буфере обмена: файлы, текст или картинку.
     /// `before`: курсор стоит в поле, и это его прежний текст. Тогда текст уже вставился туда и не отправляется.
-    fn paste(&mut self, ui: &Ui<'_>, ready: bool, before: Option<String>) {
+    fn paste(&mut self, ui: &Ui<'_>, to: &[String], before: Option<String>) {
         // Пока клавиши держат, нажатие повторяется.
         let again = self.pasted.replace(Instant::now()).is_some_and(|last| last.elapsed() < Duration::from_millis(700));
         let files = arboard::Clipboard::new().and_then(|mut board| board.get().file_list()).unwrap_or_default();
         if !files.is_empty() {
             // Вместе с файлами в буфере лежат их имена текстом.
             if let Some(before) = before { self.text = before }
-            if !again { self.send_files(ready, &files) }
+            if !again { self.send_files(to, &files) }
         } else if let Some(text) = ui.clipboard_text().filter(|text| !text.trim().is_empty()) {
-            if before.is_none() && !again { self.send_text(ready, &text) }
+            if before.is_none() && !again { self.send_text(to, &text) }
         } else if !again && let Some(image) = ui.clipboard_image() {
             match self.picture(image.png()) {
-                Ok(path) => self.send_files(ready, &[path]),
+                Ok(path) => self.send_files(to, &[path]),
                 Err(_) => self.error = "Не удалось сохранить картинку из буфера".into(),
             }
         }
@@ -310,7 +401,8 @@ impl Screen {
         if known.is_empty() { ui.close_dialog("known") }
         ui.dialog("known").title("Знакомые устройства").children(|ui| {
             ui.text("Они входят без PIN и QR-кода, пока заходят хотя бы раз в 30 дней.").w_fill().text_sm().muted();
-            ui.scroll().w_fill().max_h(320).pr(16).gap(10).children(|ui| for (device, online) in &known {
+            // Место для полосы прокрутки берётся из поля окошка: справа отступ такой же, как слева.
+            ui.scroll().w_fill().max_h(320).mr(-16).pr(16).gap(10).children(|ui| for (device, online) in &known {
                 ui.key(&device.id, |ui| ui.row().w_fill().gap(12).items_center().children(|ui| {
                     ui.column().w_fill().gap(2).children(|ui| {
                         ui.text(&device.name).w_fill().font_semibold().truncate();
@@ -329,10 +421,6 @@ fn link(text: &str) -> Option<&str> {
     (web && !text.contains(|c: char| c.is_whitespace() || c == '"')).then_some(text)
 }
 
-fn ended(ui: &mut Ui<'_>, t: &TransferView) {
-    ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 48.0); about(ui, t, "") });
-}
-
 fn size(t: &TransferView) -> String {
     if t.files > 0 { format!("папка, файлов: {} · {}", t.files, format_size(t.size)) } else { format_size(t.size) }
 }
@@ -344,7 +432,8 @@ fn about(ui: &mut Ui<'_>, t: &TransferView, offered: &str) {
         Status::Offered => "Ждём, пока получатель примет".into(),
         Status::Waiting => "Начинаем…".into(),
         Status::Active if let Some(paused) = t.paused => paused.into(),
-        Status::Active => format!("{}/с · передано {}", format_size(t.speed), format_size(t.sent)),
+        Status::Active if t.speed > 0 => format!("{}/с\nосталось {}", format_size(t.speed), format_time((t.size - t.sent).div_ceil(t.speed))),
+        Status::Active => "Начинаем…".into(),
         Status::Done if t.incoming => "Получено, лежит в «Загрузках»".into(),
         Status::Done => "Отправлено".into(),
         Status::Rejected if t.incoming => "Вы отклонили файл".into(),
@@ -363,6 +452,15 @@ fn format_size(bytes: u64) -> String {
     while value >= 1024.0 && unit < 4 { value /= 1024.0; unit += 1 }
     let number = format!("{value:.1}").replace('.', ",");
     format!("{} {}", number.strip_suffix(",0").unwrap_or(&number), ["Б", "КБ", "МБ", "ГБ", "ТБ"][unit])
+}
+
+fn format_time(seconds: u64) -> String {
+    let minutes = seconds.div_ceil(60);
+    match seconds {
+        0..60 => format!("{seconds} с"),
+        60..3600 => format!("{minutes} мин"),
+        _ => format!("{} ч {} мин", minutes / 60, minutes % 60),
+    }
 }
 
 /// Те же узоры, что на странице: цвета, на которых читается белый текст, и вид рисунка.
@@ -394,38 +492,46 @@ fn texture(ui: &mut Ui<'_>, t: &TransferView, width: impl Into<Sizing>, height: 
     });
 }
 
-fn icon(ui: &mut Ui<'_>, t: &TransferView, size: f32) {
-    ui.stack().w(size).h(size).rounded(size * 0.24).overflow_hidden().children(|ui| texture(ui, t, size, size, 1.0));
-}
-
-fn qr(ui: &mut Ui<'_>, url: &str) {
-    const SIZE: f32 = 248.0;
+/// k: 0 — большой, 1 — маленький, между ними — в полёте.
+fn qr(ui: &mut Ui<'_>, url: &str, k: f32, button: bool) -> Response {
     let code = QrCode::new(url).unwrap();
     let modules = code.width();
-    // Модуль — целое число пикселей экрана, иначе между квадратами видны щели.
     let scale = ui.scale_factor();
-    let cell = ((SIZE - 28.0) * scale / modules as f32).floor() / scale;
-    let start = ((SIZE - cell * modules as f32) / 2.0 * scale).round() / scale;
-    ui.canvas(SIZE, SIZE).rounded(22.0).aria_label("QR-код для входа").paint(|p| {
-        p.rounded(Rect::new(0.0, 0.0, SIZE, SIZE), 22.0, WHITE);
+    let round = |value: f32| (value * scale).round() / scale;
+    let mix = |from: f32, to: f32| from + (to - from) * k;
+    // У неподвижного кода модуль — целое число пикселей экрана, поэтому все квадраты одинаковые.
+    let whole = |size: f32| (size * scale / modules as f32).floor() / scale;
+    let size = round(mix(QR, SMALL_QR));
+    let cell = mix(whole(QR - 28.0), whole(SMALL_QR - 10.0));
+    let edge = |i: usize| round((size - cell * modules as f32) / 2.0 + i as f32 * cell);
+    let radius = mix(22.0, 12.0);
+    let canvas = ui.canvas(size, size).rounded(radius);
+    let canvas = if button { canvas.keys(&[Key::Enter, Key::Space]).aria_role(Role::Button).aria_label("Показать QR-код, адрес и PIN") } else { canvas.aria_label("QR-код для входа") };
+    canvas.paint(|p| {
+        p.rounded(Rect::new(0.0, 0.0, size, size), radius, WHITE);
         for (i, module) in code.to_colors().into_iter().enumerate() {
             if module == Module::Dark {
-                p.rect(Rect::new(start + (i % modules) as f32 * cell, start + (i / modules) as f32 * cell, cell, cell), Color::hex(0x000000));
+                let (x, y) = (i % modules, i / modules);
+                p.rect(Rect::new(edge(x), edge(y), edge(x + 1) - edge(x), edge(y + 1) - edge(y)), Color::hex(0x000000));
             }
         }
-    });
+    })
 }
 
 fn pin(ui: &mut Ui<'_>, pin: &str) {
     const HEIGHT: f32 = 72.0;
+    const CELL: f32 = 6.0;
     ui.stack().w_fill().h(HEIGHT).rounded(18).overflow_hidden().children(|ui| {
         ui.canvas(Sizing::FILL, HEIGHT).pointer_events_none().paint(|p| {
-            for i in 0..(HEIGHT / 6.0) as usize {
-                p.rect(Rect::new(0.0, i as f32 * 6.0, p.size().0, 6.0), Color::hex(if i % 2 == 0 { 0x2747a8 } else { 0x3861d1 }));
+            for y in 0..(HEIGHT / CELL) as usize {
+                for x in 0..(p.size().0 / CELL).ceil() as usize {
+                    let color = [0xb5dd57, 0xc9f26b, 0xd6f98a][(noise(x as f32, y as f32) * 3.0) as usize % 3];
+                    p.rect(Rect::new(x as f32 * CELL, y as f32 * CELL, CELL, CELL), Color::hex(color));
+                }
             }
         });
         ui.row().fill().items_center().justify_center().children(|ui| {
-            ui.text(pin).text_size(38).font_bold().tabular_nums(true).letter_spacing(7).text_color(WHITE).selectable();
+            ui.text(pin).text_size(38).font_bold().tabular_nums(true).letter_spacing(7).text_color(INK).selectable();
         });
     });
 }

@@ -510,3 +510,40 @@ async fn qr_token_works_once() {
     for expected in [204, 401] { assert_eq!(server.login(json!({ "token": token })).await.status, expected) }
     assert_eq!(server.login(json!({ "token": server.app.token() })).await.status, 204);
 }
+
+/// PNG: настоящая сигнатура и размеры, остальное сервер не разбирает.
+fn png(width: u32, height: u32) -> Vec<u8> { [b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR", &width.to_be_bytes()[..], &height.to_be_bytes(), &[0; 100]].concat() }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn preview_is_seen_by_the_two_sides_only() {
+    let (server, sender, receiver) = pair(|_| {}).await;
+    let stranger = server.join("Чужой").await;
+    let id = sender.offer(&receiver, "a.jpg", 5).await;
+    let path = format!("/api/transfers/{id}/preview");
+    let put = |device: &Device, body: Vec<u8>| { let (server, cookie, path) = (server.clone(), device.cookie.clone(), path.clone()); async move { server.call("PUT", &path, &[("Cookie", &cookie)], body).await.status } };
+    let get = |device: &Device| { let (server, cookie, path) = (server.clone(), device.cookie.clone(), path.clone()); async move { server.call("GET", &path, &[("Cookie", &cookie)], "").await } };
+    assert_eq!(get(&receiver).await.status, 404);
+    assert_eq!(put(&receiver, png(128, 128)).await, 404);
+    for bad in [png(60_000, 60_000), png(0, 5), b"<svg onload=alert(1)>".to_vec(), png(128, 128)[..20].to_vec()] { assert_eq!(put(&sender, bad).await, 400) }
+    assert_eq!(put(&sender, vec![0; 200_000]).await, 413);
+    assert_eq!(put(&sender, png(128, 128)).await, 204);
+    receiver.until(|s| s["transfers"][0]["preview"] == true).await;
+    let got = get(&receiver).await;
+    assert_eq!((got.status, got.headers["content-type"].to_str().unwrap(), got.body.to_vec()), (200, "image/png", png(128, 128)));
+    assert_eq!(get(&stranger).await.status, 404);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accepted_file_waits_while_the_sender_is_busy_with_another() {
+    let (_server, sender, receiver) = pair(|o| o.answer = Duration::from_millis(300)).await;
+    let (busy, _upload, _reading) = start_endless(&sender, &receiver).await;
+    let id = sender.offer(&receiver, "b.txt", 5).await;
+    let mut download = receiver.accept(&id);
+    sleep(Duration::from_millis(1000)).await;
+    receiver.status(&id, "waiting").await;
+    assert_eq!(sender.cancel(&busy).await, 204);
+    let mut upload = sender.upload(&id, full("hello"), 5);
+    let (response, _connection) = finish(&mut download).await.unwrap();
+    assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), "hello");
+    assert_eq!(finish(&mut upload).await, Some(204));
+}
