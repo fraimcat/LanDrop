@@ -1,8 +1,10 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use futures_util::stream;
@@ -11,7 +13,7 @@ use hyper::body::{Bytes, Frame, Incoming};
 use hyper::header::{self, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -19,12 +21,22 @@ use tokio::time::sleep;
 use tokio_util::sync::CancellationToken;
 use unicode_normalization::UnicodeNormalization;
 
+use crate::zip::{self, Archive};
+
 const MAX_ATTEMPTS: u32 = 5;
 const LOCK: Duration = Duration::from_secs(5 * 60);
 const KEEP_ENDED: Duration = Duration::from_secs(10 * 60);
 /// Столько без движения — и вместо скорости показываем, кого ждём.
 const PAUSE: Duration = Duration::from_secs(3);
-const MAX_JSON: usize = 1_000_000;
+const MAX_JSON: usize = 100_000;
+/// Список файлов папки длиннее остальных запросов, его принимаем только от вошедших.
+const MAX_LIST: usize = 8_000_000;
+pub const MAX_FILES: usize = 20_000;
+const MAX_PATH: usize = 4096;
+/// Текст рассылается вкладкам целиком при каждом изменении.
+pub const MAX_TEXT: usize = 10_000;
+/// Столько устройство помнят после последнего посещения.
+const REMEMBER: u64 = 30 * 24 * 3600;
 pub const HOST_TAB: &str = "window";
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
@@ -48,7 +60,12 @@ pub struct Options {
     pub answer: Duration,
     /// Через сколько без движения передача считается оборванной.
     pub stall: Duration,
+    /// Где хранить знакомые устройства; None — помнить только до выхода.
+    pub devices: Option<PathBuf>,
 }
+
+/// Предложение: файл или папка со списком (путь внутри папки, размер).
+pub struct Offer { pub name: String, pub size: u64, pub files: Vec<(String, u64)> }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -69,7 +86,13 @@ struct Device {
     id: String,
     name: String,
     tabs: HashMap<String, Tab>,
+    /// Когда заходило, в секундах Unix. None — устройство не запоминается: это сам компьютер или его забыли.
+    seen: Option<u64>,
 }
+
+/// Знакомое устройство на диске.
+#[derive(Serialize, Deserialize)]
+struct Saved { secret: String, name: String, seen: u64 }
 
 /// То, что отправка передаёт ждущей загрузке.
 struct Start { chunks: mpsc::Receiver<Bytes>, delivered: oneshot::Sender<()> }
@@ -78,6 +101,11 @@ struct Transfer {
     id: String,
     name: String,
     size: u64,
+    /// У папки — её файлы, у остальных пусто.
+    files: Vec<(String, u64)>,
+    text: Option<String>,
+    /// Кто из двоих убрал её из своего списка.
+    hidden: Vec<usize>,
     from: usize, // номера в State::devices, устройства не удаляются
     to: usize,
     tab: String,
@@ -111,6 +139,11 @@ pub struct TransferView {
     pub id: String,
     pub name: String,
     pub size: u64,
+    /// Сколько файлов в папке; 0 — это не папка.
+    pub files: usize,
+    /// Сообщение вместо файла.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
     pub sent: u64,
     pub speed: u64,
     pub status: Status,
@@ -144,14 +177,34 @@ fn random<const N: usize>() -> [u8; N] {
 
 fn random_id() -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<16>()) }
 
+fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
+
+fn session(secret: &str) -> HeaderValue {
+    HeaderValue::try_from(format!("landrop={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age={REMEMBER}")).unwrap()
+}
+
+fn clean_part(value: &str) -> String {
+    value.nfc().filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect()
+}
+
 /// Убирает управляющие символы и переключатели направления текста (ими маскируют расширение файла).
 /// NFC: Apple отдаёт «й» и «ё» двумя символами, и на других системах имя выглядит разорванным.
 fn clean(value: &str, max: usize) -> String {
-    let text: String = value.nfc()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .collect();
+    let text = clean_part(value);
     let mut length = 0;
     text.trim().chars().take_while(|c| { length += c.len_utf16(); length <= max }).collect()
+}
+
+/// То же для сообщения: строки и отступы остаются.
+fn clean_text(value: &str) -> String {
+    let lines: Vec<_> = value.trim().lines().map(|line| line.split('\t').map(|part| clean_part(part)).collect::<Vec<_>>().join("\t")).collect();
+    lines.join("\n")
+}
+
+/// Путь внутри папки: ни одна часть не должна уводить из неё.
+fn clean_path(path: &str) -> String {
+    path.split(['/', '\\']).map(|part| clean(part, 255)).filter(|part| !part.is_empty())
+        .map(|part| if part.chars().all(|c| c == '.') { "_".into() } else { part }).collect::<Vec<_>>().join("/")
 }
 
 fn or(text: String, default: &str) -> String { if text.is_empty() { default.into() } else { text } }
@@ -179,8 +232,8 @@ fn send_json(status: StatusCode, body: Value) -> Response<Body> { reply(status, 
 
 fn no_content() -> Response<Body> { reply(StatusCode::NO_CONTENT, "application/json; charset=utf-8", full("")) }
 
-async fn read_json(req: Request<Incoming>) -> Result<Value, Fail> {
-    let bytes = match Limited::new(req.into_body(), MAX_JSON).collect().await {
+async fn read_json(req: Request<Incoming>, max: usize) -> Result<Value, Fail> {
+    let bytes = match Limited::new(req.into_body(), max).collect().await {
         Ok(body) => body.to_bytes(),
         Err(e) if e.is::<http_body_util::LengthLimitError>() => return fail(StatusCode::PAYLOAD_TOO_LARGE, "Слишком много файлов за один раз"),
         Err(_) => return Err(Fail::Abort),
@@ -215,19 +268,25 @@ impl Drop for DownloadGuard {
     }
 }
 
-/// Принятый файл, который идёт от отправителя.
-pub struct Download { pub name: String, pub size: u64, chunks: mpsc::Receiver<Bytes>, cancel: CancellationToken, guard: DownloadGuard }
+/// Принятый файл или папка, чьи файлы идут подряд.
+pub struct Download { pub name: String, pub size: u64, pub files: Vec<(String, u64)>, rest: Bytes, chunks: mpsc::Receiver<Bytes>, cancel: CancellationToken, guard: DownloadGuard }
 
 impl Download {
-    /// None — файл получен целиком.
-    pub async fn next(&mut self) -> Option<std::io::Result<Bytes>> {
-        let chunk = tokio::select! { biased; _ = self.cancel.cancelled() => None, chunk = self.chunks.recv() => chunk };
-        match chunk {
-            Some(chunk) => { self.guard.left -= chunk.len() as u64; Some(Ok(chunk)) }
-            None if self.guard.left == 0 => None,
-            None => Some(Err(std::io::Error::other("передача прервана"))),
+    /// Следующий кусок, не длиннее max.
+    pub async fn read(&mut self, max: u64) -> std::io::Result<Bytes> {
+        if self.rest.is_empty() {
+            let chunk = tokio::select! { biased; _ = self.cancel.cancelled() => None, chunk = self.chunks.recv() => chunk };
+            self.rest = chunk.ok_or_else(|| std::io::Error::other("передача прервана"))?;
         }
+        let chunk = self.rest.split_to(self.rest.len().min(max.try_into().unwrap_or(usize::MAX)));
+        self.guard.left -= chunk.len() as u64;
+        Ok(chunk)
     }
+
+    /// Получатель заберёт ещё столько байт сверх присланных: служебные части архива.
+    pub fn expect(&mut self, bytes: u64) { self.guard.left += bytes }
+
+    pub fn added(&mut self, bytes: u64) { self.guard.left -= bytes }
 }
 
 struct UploadGuard { app: Arc<App>, id: String }
@@ -236,8 +295,37 @@ impl Drop for UploadGuard {
     fn drop(&mut self) { self.app.finish(&self.id, Status::Failed, Some("Связь с отправителем прервалась")) }
 }
 
+impl Transfer {
+    fn new(from: usize, to: usize, tab: &str, offer: Offer) -> Transfer {
+        let now = Instant::now();
+        Transfer {
+            id: random_id(), name: or(clean(&offer.name, 255), "file"), size: offer.size, files: offer.files, text: None, hidden: Vec::new(), from, to, tab: tab.into(),
+            status: Status::Offered, reason: None, sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, on_receiver: false,
+            start: None, cancel: CancellationToken::new(),
+        }
+    }
+}
+
+fn recipient(state: &State, device: usize, to: &str) -> Result<usize, Fail> {
+    let to = state.devices.iter().position(|d| d.id == to && !d.tabs.is_empty()).filter(|&to| to != device);
+    to.map_or_else(|| fail(StatusCode::CONFLICT, "Устройство не в сети"), Ok)
+}
+
+/// {name, size} — файл, {name, files: [{name, size}]} — папка.
+fn parse_offer(value: &Value) -> Option<Offer> {
+    let name = |v: &Value| v["name"].as_str().unwrap_or_default().to_owned();
+    let size = |v: &Value| v["size"].as_u64().filter(|&size| size <= MAX_SAFE_INTEGER);
+    let Some(files) = value["files"].as_array() else { return Some(Offer { name: name(value), size: size(value)?, files: Vec::new() }) };
+    let files: Vec<_> = files.iter().map(|f| Some((name(f), size(f)?))).collect::<Option<_>>()?;
+    let total = files.iter().try_fold(0u64, |sum, (_, size)| sum.checked_add(*size)).filter(|&total| total <= MAX_SAFE_INTEGER && !files.is_empty())?;
+    Some(Offer { name: name(value), size: total, files })
+}
+
 impl App {
     pub fn new(options: Options, on_token_used: impl Fn(&App) + Send + Sync + 'static) -> Arc<App> {
+        let saved: Vec<Saved> = options.devices.as_ref().and_then(|path| serde_json::from_slice(&std::fs::read(path).ok()?).ok()).unwrap_or_default();
+        let devices = saved.into_iter().filter(|d| d.seen + REMEMBER > unix_now())
+            .map(|d| Device { secret: d.secret, id: random_id(), name: d.name, tabs: HashMap::new(), seen: Some(d.seen) }).collect();
         Arc::new(App {
             pin: format!("{:06}", u64::from_le_bytes(random()) % 1_000_000),
             options,
@@ -245,7 +333,7 @@ impl App {
             state: Mutex::new(State {
                 token: random_id(),
                 attempts: HashMap::new(),
-                devices: Vec::new(),
+                devices,
                 transfers: Vec::new(),
                 connections: 0,
                 last_push: Instant::now(),
@@ -263,14 +351,52 @@ impl App {
         self.version.send_modify(|v| *v += 1);
     }
 
+    /// Не записалось — устройства просто войдут заново после перезапуска.
+    fn save(&self, state: &State) {
+        let Some(path) = &self.options.devices else { return };
+        let saved: Vec<_> = state.devices.iter().filter_map(|d| Some(Saved { secret: d.secret.clone(), name: d.name.clone(), seen: d.seen? })).collect();
+        let write = || {
+            std::fs::create_dir_all(path.parent().unwrap_or(path))?;
+            let part = path.with_extension("part");
+            let _ = std::fs::remove_file(&part);
+            let mut options = std::fs::OpenOptions::new();
+            // По этим ключам входят без PIN: другим пользователям компьютера читать их нельзя.
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.write(true).create_new(true).open(&part)?.write_all(&serde_json::to_vec(&saved)?)?;
+            std::fs::rename(part, path)
+        };
+        let _: std::io::Result<()> = write();
+    }
+
+    /// Знакомые устройства и в сети ли они.
+    pub fn known(&self) -> Vec<(Peer, bool)> {
+        self.lock().devices.iter().filter(|d| d.seen.is_some()).map(|d| (Peer { id: d.id.clone(), name: d.name.clone() }, !d.tabs.is_empty())).collect()
+    }
+
+    /// Устройству снова понадобится PIN или QR-код, а его передачи прекращаются.
+    pub fn forget(&self, id: &str) {
+        let mut state = self.lock();
+        let Some(device) = state.devices.iter().position(|d| d.id == id && d.seen.is_some()) else { return };
+        let d = &mut state.devices[device];
+        d.secret = random_id();
+        d.seen = None;
+        d.tabs.clear(); // закрывает потоки событий: страница переподключится и попросит войти
+        let lost: Vec<_> = state.transfers.iter().filter(|t| t.from == device || t.to == device).map(|t| t.id.clone()).collect();
+        self.save(&state);
+        self.push(&mut state);
+        drop(state);
+        for id in lost { self.finish(&id, Status::Failed, Some("Устройство отключено")) }
+    }
+
     pub fn view(&self, device: usize) -> View {
         let state = self.lock();
         let peer = |d: &Device| Peer { id: d.id.clone(), name: d.name.clone() };
         View {
             me: peer(&state.devices[device]),
             devices: state.devices.iter().enumerate().filter(|(i, d)| *i != device && !d.tabs.is_empty()).map(|(_, d)| peer(d)).collect(),
-            transfers: state.transfers.iter().filter(|t| t.from == device || t.to == device).map(|t| TransferView {
-                id: t.id.clone(), name: t.name.clone(), size: t.size, sent: t.sent, speed: t.speed.round() as u64, status: t.status, reason: t.reason,
+            transfers: state.transfers.iter().filter(|t| (t.from == device || t.to == device) && !t.hidden.contains(&device)).map(|t| TransferView {
+                id: t.id.clone(), name: t.name.clone(), size: t.size, files: t.files.len(), text: t.text.clone(), sent: t.sent, speed: t.speed.round() as u64, status: t.status, reason: t.reason,
                 paused: (t.status == Status::Active && t.moved_at.elapsed() > PAUSE)
                     .then_some(if t.on_receiver { "Передача стоит: ждём получателя" } else { "Передача стоит: ждём отправителя" }),
                 incoming: t.to == device,
@@ -285,7 +411,7 @@ impl App {
     pub fn add_host(&self, name: &str) -> usize {
         let mut state = self.lock();
         let tabs = HashMap::from([(HOST_TAB.into(), Tab { connection: 0, _close: oneshot::channel().0 })]);
-        state.devices.push(Device { secret: random_id(), id: random_id(), name: name.into(), tabs });
+        state.devices.push(Device { secret: random_id(), id: random_id(), name: name.into(), tabs, seen: None });
         state.devices.len() - 1
     }
 
@@ -294,6 +420,7 @@ impl App {
         let name = clean(name, 40);
         let mut state = self.lock();
         if !name.is_empty() { state.devices[device].name = name }
+        self.save(&state);
         self.push(&mut state);
     }
 
@@ -353,13 +480,13 @@ impl App {
     /// Принимает файл и ждёт, пока отправитель начнёт.
     pub async fn accept(self: Arc<App>, id: String) -> Result<Download, Fail> {
         let (start, mut started) = oneshot::channel();
-        let (name, size, cancel) = {
+        let (name, size, files, cancel) = {
             let mut state = self.lock();
             let t = state.transfers.iter_mut().find(|t| t.id == id && t.status == Status::Offered);
             let Some(t) = t else { return fail(StatusCode::CONFLICT, "Файл уже недоступен") };
             t.status = Status::Waiting;
             t.start = Some(start);
-            let found = (t.name.clone(), t.size, t.cancel.clone());
+            let found = (t.name.clone(), t.size, t.files.clone(), t.cancel.clone());
             self.push(&mut state);
             found
         };
@@ -375,17 +502,23 @@ impl App {
         let Ok(Start { chunks, delivered }) = started else { return Err(Fail::Abort) };
         guard.delivered = Some(delivered);
 
-        Ok(Download { name, size, chunks, cancel, guard })
+        Ok(Download { name, size, files, rest: Bytes::new(), chunks, cancel, guard })
     }
 
     async fn download(self: Arc<App>, id: String) -> Reply {
         let download = self.accept(id).await?;
-        let (name, size) = (download.name.clone(), download.size);
-        let body = StreamBody::new(stream::unfold(download, |mut download| async {
-            let chunk = download.next().await?;
-            Some((chunk.map(Frame::data), download))
-        }));
-        let mut res = reply(StatusCode::OK, "application/octet-stream", body.boxed_unsync());
+        let (mut name, mut size) = (download.name.clone(), download.size);
+        let body = if download.files.is_empty() {
+            StreamBody::new(stream::unfold(download, |mut download| async {
+                if download.guard.left == 0 { return None }
+                Some((download.read(u64::MAX).await.map(Frame::data), download))
+            })).boxed_unsync()
+        } else {
+            name += ".zip";
+            size = zip::length(&download.files);
+            StreamBody::new(stream::unfold(Archive::new(download), |mut archive| async { Some((archive.next().await?.map(Frame::data), archive)) })).boxed_unsync()
+        };
+        let mut res = reply(StatusCode::OK, "application/octet-stream", body);
         let headers = res.headers_mut();
         headers.insert(header::CONTENT_LENGTH, size.into());
         headers.insert(header::CONTENT_DISPOSITION, HeaderValue::try_from(content_disposition(&name)).unwrap());
@@ -455,10 +588,18 @@ impl App {
         }
     }
 
+    /// Убирает законченное из списка одного устройства, у второго оно остаётся.
+    pub fn hide(&self, id: &str, device: usize) {
+        let mut state = self.lock();
+        let Some(t) = state.transfers.iter_mut().find(|t| t.id == id && t.status.ended()) else { return };
+        t.hidden.push(device);
+        self.push(&mut state);
+    }
+
     // --- HTTP ---
 
     async fn login(&self, req: Request<Incoming>, ip: IpAddr, known: bool) -> Reply {
-        let body = read_json(req).await?;
+        let body = read_json(req, MAX_JSON).await?;
         if known { return Ok(no_content()) }
         let mut state = self.lock();
         let by_token = body.get("token");
@@ -484,12 +625,13 @@ impl App {
             state.attempts.remove(&ip);
         }
         let secret = random_id();
-        let cookie = format!("landrop={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000");
-        state.devices.push(Device { secret, id: random_id(), name: or(clean(body["name"].as_str().unwrap_or_default(), 40), "Устройство"), tabs: HashMap::new() });
+        let cookie = session(&secret);
+        state.devices.push(Device { secret, id: random_id(), name: or(clean(body["name"].as_str().unwrap_or_default(), 40), "Устройство"), tabs: HashMap::new(), seen: Some(unix_now()) });
+        self.save(&state);
         drop(state);
         if by_token.is_some() { (self.on_token_used)(self) }
         let mut res = no_content();
-        res.headers_mut().insert(header::SET_COOKIE, HeaderValue::try_from(cookie).unwrap());
+        res.headers_mut().insert(header::SET_COOKIE, cookie);
         Ok(res)
     }
 
@@ -500,13 +642,15 @@ impl App {
         let (close, closed) = oneshot::channel();
         let mut version = self.version.subscribe();
         version.mark_changed();
-        let connection = {
+        let (connection, cookie) = {
             let mut state = self.lock();
             state.connections += 1;
             let connection = state.connections;
+            state.devices[device].seen = Some(unix_now());
+            self.save(&state);
             state.devices[device].tabs.insert(tab.clone(), Tab { connection, _close: close });
             self.push(&mut state);
-            connection
+            (connection, session(&state.devices[device].secret))
         };
         let guard = TabGuard { app: self, device, tab, connection };
         // Медленная вкладка ничего не копит: пропущенные состояния ей не нужны, она возьмёт последнее.
@@ -515,25 +659,40 @@ impl App {
             let message = format!("data: {}\n\n", serde_json::to_string(&guard.app.view(guard.device)).unwrap());
             Some((Ok(Frame::data(message.into())), (version, closed, guard)))
         }));
-        reply(StatusCode::OK, TYPE, body.boxed_unsync())
+        let mut res = reply(StatusCode::OK, TYPE, body.boxed_unsync());
+        res.headers_mut().insert(header::SET_COOKIE, cookie); // срок отсчитывается от последнего посещения
+        res
     }
 
-    /// Предлагает файлы (имя и размер) устройству `to`, возвращает номера передач.
-    pub fn offer(&self, device: usize, tab: &str, to: &str, files: Vec<(String, u64)>) -> Result<Vec<String>, Fail> {
+    /// Сообщение приходит сразу: согласия не нужно, это только текст на экране.
+    pub fn send_text(&self, device: usize, to: &str, text: &str) -> Result<(), Fail> {
+        let text = clean_text(text);
+        if text.is_empty() { return fail(StatusCode::BAD_REQUEST, "Введите текст") }
+        if text.chars().count() > MAX_TEXT { return fail(StatusCode::PAYLOAD_TOO_LARGE, format!("Текст длиннее {MAX_TEXT} знаков. Отправьте его файлом.")) }
         let mut state = self.lock();
-        let to = state.devices.iter().position(|d| d.id == to && !d.tabs.is_empty()).filter(|&to| to != device);
-        let Some(to) = to else { return fail(StatusCode::CONFLICT, "Устройство не в сети") };
-        if !state.devices[device].tabs.contains_key(tab) { return fail(StatusCode::CONFLICT, "Нет связи с сервером, попробуйте ещё раз") }
-        let now = Instant::now();
-        let mut ids = Vec::new();
-        for (name, size) in files {
-            let id = random_id();
-            ids.push(id.clone());
-            state.transfers.push(Transfer {
-                id, name: or(clean(&name, 255), "file"), size, from: device, to, tab: tab.into(), status: Status::Offered, reason: None,
-                sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, on_receiver: false, start: None, cancel: CancellationToken::new(),
-            });
+        let to = recipient(&state, device, to)?;
+        let size = text.len() as u64;
+        let done = Transfer { status: Status::Done, text: Some(text), ..Transfer::new(device, to, "", Offer { name: String::new(), size, files: Vec::new() }) };
+        state.transfers.push(done);
+        self.push(&mut state);
+        Ok(())
+    }
+
+    /// Предлагает файлы и папки устройству `to`, возвращает номера передач.
+    pub fn offer(&self, device: usize, tab: &str, to: &str, mut offers: Vec<Offer>) -> Result<Vec<String>, Fail> {
+        for offer in &mut offers {
+            if offer.files.len() > MAX_FILES { return fail(StatusCode::PAYLOAD_TOO_LARGE, format!("В папке больше {MAX_FILES} файлов. Упакуйте её в архив.")) }
+            for (path, _) in &mut offer.files {
+                *path = or(clean_path(path), "file");
+                if path.len() > MAX_PATH { return fail(StatusCode::BAD_REQUEST, "Слишком длинный путь к файлу в папке") }
+            }
         }
+        let mut state = self.lock();
+        let to = recipient(&state, device, to)?;
+        if !state.devices[device].tabs.contains_key(tab) { return fail(StatusCode::CONFLICT, "Нет связи с сервером, попробуйте ещё раз") }
+        let offered: Vec<_> = offers.into_iter().map(|offer| Transfer::new(device, to, tab, offer)).collect();
+        let ids = offered.iter().map(|t| t.id.clone()).collect();
+        state.transfers.extend(offered);
         self.push(&mut state);
         Ok(ids)
     }
@@ -576,14 +735,19 @@ impl App {
         let Some(device) = device else { return fail(StatusCode::UNAUTHORIZED, "Нужно войти заново") };
         match (&method, path.as_str()) {
             (&Method::POST, "/api/name") => {
-                self.rename(device, read_json(req).await?["name"].as_str().unwrap_or_default());
+                self.rename(device, read_json(req, MAX_JSON).await?["name"].as_str().unwrap_or_default());
+                return Ok(no_content());
+            }
+            (&Method::POST, "/api/text") => {
+                let body = read_json(req, MAX_JSON).await?;
+                let text = |key: &str| body[key].as_str().unwrap_or_default();
+                self.send_text(device, text("to"), text("text"))?;
                 return Ok(no_content());
             }
             (&Method::POST, "/api/transfers") => {
-                let body = read_json(req).await?;
+                let body = read_json(req, MAX_LIST).await?;
                 let text = |key: &str| body[key].as_str().unwrap_or_default();
-                let files: Option<Vec<_>> = body["files"].as_array().and_then(|files| files.iter()
-                    .map(|f| Some((f["name"].as_str().unwrap_or_default().into(), f["size"].as_u64().filter(|&size| size <= MAX_SAFE_INTEGER)?))).collect());
+                let files: Option<Vec<_>> = body["files"].as_array().and_then(|files| files.iter().map(parse_offer).collect());
                 let Some(files) = files else { return fail(StatusCode::BAD_REQUEST, "Некорректный список файлов") };
                 return Ok(send_json(StatusCode::OK, json!({ "ids": self.offer(device, text("tab"), text("to"), files)? })));
             }
@@ -605,8 +769,12 @@ impl App {
                 self.upload(id, length, req.into_body()).await?;
                 Ok(no_content())
             }
+            (&Method::POST, "hide", Some((true, _) | (_, true))) => {
+                self.hide(&id, device);
+                Ok(no_content())
+            }
             (&Method::POST, "cancel", Some((is_sender, is_receiver))) if is_sender || is_receiver => {
-                let body = read_json(req).await?;
+                let body = read_json(req, MAX_JSON).await?;
                 self.cancel(&id, is_receiver, body["unreadable"].as_bool() == Some(true));
                 Ok(no_content())
             }

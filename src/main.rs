@@ -2,10 +2,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod host;
+mod notify;
 mod server;
 #[cfg(test)]
 mod tests;
 mod window;
+mod zip;
 
 use std::io::ErrorKind;
 use std::net::IpAddr;
@@ -32,6 +34,13 @@ fn addresses() -> Vec<(String, IpAddr)> {
 }
 
 fn main() {
+    // В Wayland библиотека окон не принимает перетаскивание файлов, а в X11 (XWayland) принимает.
+    // shortcut: при дробном масштабе экрана XWayland бывает чуть размытым; убрать, когда winit научится перетаскиванию в Wayland.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) {
+        // SAFETY: другие потоки ещё не запущены.
+        unsafe { std::env::remove_var("WAYLAND_DISPLAY"); std::env::remove_var("WAYLAND_SOCKET") }
+    }
     let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8000);
     let console = std::env::args().any(|a| a == "--console");
     let runtime = tokio::runtime::Runtime::new().expect("не удалось запустить потоки");
@@ -48,6 +57,7 @@ fn main() {
         grace: Duration::from_secs(10),
         answer: Duration::from_secs(30),
         stall: Duration::from_secs(120),
+        devices: host::config("devices.json"),
     };
 
     if !console {

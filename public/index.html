@@ -36,25 +36,31 @@
       <div id="devices" role="radiogroup" aria-labelledby="devices-title"></div>
       <p id="no-devices">Пока некому. Откройте этот же адрес на ноутбуке или телефоне.</p>
       <input id="files" type="file" multiple hidden>
-      <button id="pick" class="solid" type="button">Выбрать файлы</button>
+      <input id="folder" type="file" webkitdirectory hidden>
+      <div class="pick">
+        <button id="pick" class="solid" type="button">Выбрать файлы</button>
+        <button id="pick-folder" type="button">Папку</button>
+      </div>
       <p class="hint desktop">Или перетащите их в окно</p>
+      <form id="text-form">
+        <textarea id="text" rows="1" maxlength="10000" placeholder="Текст или ссылка" aria-label="Текст или ссылка"></textarea>
+        <button id="send-text">Отправить</button>
+      </form>
       <p id="error" class="error" role="alert"></p>
     </section>
 
     <div class="feed">
       <section id="offers-section" aria-live="polite" hidden>
-        <h2>Вам отправляют</h2>
+        <div class="title"><h2>Вам отправляют</h2><button id="accept-all" class="accept" type="button">Принять всё</button></div>
         <ul id="offers"></ul>
       </section>
       <section id="transfers-section" hidden>
         <h2>Передачи</h2>
         <ul id="transfers"></ul>
       </section>
-      <p id="empty">Здесь появятся файлы, которые вы отправите или получите.</p>
+      <p id="empty">Здесь появятся файлы и сообщения, которые вы отправите или получите.</p>
     </div>
   </main>
-
-  <iframe id="download-frame" title="Загрузка файлов" hidden></iframe>
 
   <template id="device-template">
     <label class="device"><input type="radio" name="device"><span></span></label>
@@ -73,6 +79,18 @@
       <div class="actions">
         <button class="accept" type="button">Принять</button>
         <button class="cancel" type="button"></button>
+      </div>
+    </li>
+  </template>
+
+  <template id="text-template">
+    <li class="message">
+      <p class="meta"></p>
+      <button class="hide" type="button" aria-label="Убрать"></button>
+      <p class="text"></p>
+      <div class="actions">
+        <button class="copy accept" type="button">Скопировать</button>
+        <a class="open" target="_blank" rel="noopener noreferrer">Открыть</a>
       </div>
     </li>
   </template>

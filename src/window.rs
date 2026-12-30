@@ -1,12 +1,14 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use cpui::{Align, AppControl, Bitmap, Color, FileDialog, IconName, Options, Rect, Sizing, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Attention, Bitmap, Color, FileDialog, IconName, Options, Place, Rect, Sizing, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
 use crate::host::Host;
-use crate::server::{Status, TransferView, View};
+use crate::notify;
+use crate::server::{Fail, MAX_TEXT, Status, TransferView, View};
 
 const PANEL: f32 = 312.0;
 const LIME: Color = Color::hex(0xc9f26b);
@@ -25,6 +27,7 @@ impl cpui::App for Window {
     fn update(&mut self, app: &mut AppControl<'_>) {
         if app.windows().is_empty() { return app.quit() }
         if self.waker.borrow().is_none() { self.waker.send_replace(Some(app.waker())); }
+        if let Ok(screen) = &mut self.server { screen.notify() }
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
@@ -37,23 +40,61 @@ impl cpui::App for Window {
     }
 }
 
-pub struct Screen { host: Arc<Host>, urls: Vec<String>, name: String, selected: Option<String>, error: String }
+pub struct Screen {
+    host: Arc<Host>,
+    urls: Vec<String>,
+    name: String,
+    text: String,
+    selected: Option<String>,
+    error: String,
+    /// Входящие, о которых уже известно.
+    seen: HashSet<String>,
+    /// Окно на переднем плане.
+    focused: bool,
+    unnoticed: bool,
+}
 
 impl Screen {
     pub fn new(host: Arc<Host>, urls: Vec<String>) -> Screen {
         let name = host.app.view(host.device).me.name;
-        Screen { host, urls, name, selected: None, error: String::new() }
+        Screen { host, urls, name, text: String::new(), selected: None, error: String::new(), seen: HashSet::new(), focused: true, unnoticed: false }
+    }
+
+    /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
+    fn notify(&mut self) {
+        let transfers = self.host.app.view(self.host.device).transfers;
+        let new: Vec<_> = transfers.iter().filter(|t| t.incoming && !self.seen.contains(&t.id)).collect();
+        if let (Some(t), false) = (new.last(), self.focused) {
+            let body = match &t.text {
+                _ if new.len() > 1 => format!("Новых: {}", new.len()),
+                Some(text) => text.chars().take(200).collect(),
+                None => format!("{} · {}", t.name, size(t)),
+            };
+            notify::show(&t.peer, &body);
+            self.unnoticed = true;
+        }
+        self.seen = transfers.into_iter().filter(|t| t.incoming).map(|t| t.id).collect();
     }
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        self.focused = ui.window_focused();
+        if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
         let view = self.host.app.view(self.host.device);
-        ui.row().fill().p(20).gap(20).children(|ui| {
-            ui.scroll().w_fill().h_fill().gap(24).children(|ui| {
+        ui.row().fill().p(20).gap(4).children(|ui| {
+            // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки.
+            ui.scroll().w_fill().h_fill().pr(16).gap(24).children(|ui| {
                 self.send(ui, &view);
                 self.feed(ui, &view);
             });
             self.connect(ui);
         });
+        self.known(ui);
+        let shown = ui.animate("drop", if ui.files_hovering() { 1.0 } else { 0.0 });
+        if shown > 0.0 {
+            ui.overlay(Place::Fill).center().bg(LIME).opacity(shown * 0.96).children(|ui| {
+                ui.text("Отпустите файлы").text_size(64).font_bold().text_color(INK);
+            });
+        }
     }
 
     fn send(&mut self, ui: &mut Ui<'_>, view: &View) {
@@ -83,13 +124,16 @@ impl Screen {
                 });
             });
             let ready = view.devices.iter().any(|d| Some(&d.id) == self.selected.as_ref());
-            if ui.button("Выбрать файлы").when(ready, |b| b.primary()).large().w_fill().disabled(!ready).clicked() {
-                ui.show_file_dialog("files", FileDialog::open_files());
-            }
+            ui.row().w_fill().gap(8).children(|ui| {
+                if ui.button("Выбрать файлы").when(ready, |b| b.primary()).large().w_fill().disabled(!ready).clicked() {
+                    ui.show_file_dialog("files", FileDialog::open_files());
+                }
+                if ui.button("Папку").large().disabled(!ready).clicked() { ui.show_file_dialog("folder", FileDialog::open_folder()) }
+            });
             let hovering = ui.files_hovering();
             ui.text(if hovering { "Отпустите, чтобы отправить" } else { "Или перетащите их в окно" }).text_sm().muted();
             let mut paths: Vec<PathBuf> = ui.dropped_files().to_vec();
-            paths.extend_from_slice(ui.file_dialog_result("files").unwrap_or_default());
+            for dialog in ["files", "folder"] { paths.extend_from_slice(ui.file_dialog_result(dialog).unwrap_or_default()) }
             if !paths.is_empty() {
                 let sent = match &self.selected {
                     Some(to) if ready => self.host.send(to, &paths),
@@ -97,6 +141,19 @@ impl Screen {
                 };
                 self.error = sent.err().unwrap_or_default();
             }
+            ui.row().w_fill().gap(8).children(|ui| {
+                // Высота с запасом: по своим расчётам библиотека показывает полосу прокрутки и у пустого поля.
+                ui.textarea(&mut self.text).multiline(2).h(56).w_fill().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка");
+                let tall = Theme { control_height: 56.0, ..ui.theme() };
+                let send = ui.with_theme(tall, |ui| ui.button("Отправить").disabled(!ready || self.text.trim().is_empty()).clicked());
+                if let (true, Some(to)) = (send, &self.selected) {
+                    match self.host.app.send_text(self.host.device, to, &self.text) {
+                        Ok(()) => { self.text.clear(); self.error.clear() }
+                        Err(Fail::Http(_, message)) => self.error = message,
+                        Err(Fail::Abort) => {}
+                    }
+                }
+            });
             if !self.error.is_empty() {
                 let danger = ui.theme().danger;
                 ui.text(&self.error).w_fill().text_color(danger);
@@ -105,13 +162,20 @@ impl Screen {
     }
 
     fn feed(&self, ui: &mut Ui<'_>, view: &View) {
-        let undecided = |t: &&TransferView| t.incoming && t.status == Status::Offered;
+        let undecided = |t: &&TransferView| t.incoming && t.status == Status::Offered && !self.host.is_queued(&t.id);
         if view.transfers.is_empty() {
-            ui.text("Здесь появятся файлы, которые вы отправите или получите.").w_fill().muted();
+            ui.text("Здесь появятся файлы и сообщения, которые вы отправите или получите.").w_fill().muted();
         }
         if view.transfers.iter().any(|t| undecided(&t)) {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.heading("Вам отправляют");
+                ui.row().w_fill().items_center().children(|ui| {
+                    ui.heading("Вам отправляют");
+                    ui.spacer();
+                    let offers = || view.transfers.iter().filter(undecided);
+                    if offers().count() > 1 && ui.button("Принять всё").small().primary().clicked() {
+                        for t in offers() { self.host.accept(t.id.clone()) }
+                    }
+                });
                 for t in view.transfers.iter().filter(undecided) { ui.key(&t.id, |ui| self.offer(ui, t)) }
             });
         }
@@ -120,13 +184,13 @@ impl Screen {
                 ui.row().w_fill().items_center().children(|ui| {
                     ui.heading("Передачи");
                     ui.spacer();
-                    let received = view.transfers.iter().any(|t| t.incoming && t.status == Status::Done);
+                    let received = view.transfers.iter().any(|t| t.incoming && t.text.is_none() && t.status == Status::Done);
                     if received && ui.button("Открыть папку").small().clicked() {
                         let _ = open::that_detached(&self.host.folder);
                     }
                 });
                 for t in view.transfers.iter().rev().filter(|t| !undecided(t)) {
-                    ui.key(&t.id, |ui| if t.status.ended() { ended(ui, t) } else { self.running(ui, t) });
+                    ui.key(&t.id, |ui| if let Some(text) = &t.text { self.message(ui, t, text) } else if t.status.ended() { ended(ui, t) } else { self.running(ui, t) });
                 }
             });
         }
@@ -134,7 +198,7 @@ impl Screen {
 
     fn offer(&self, ui: &mut Ui<'_>, t: &TransferView) {
         ui.column().w_fill().p(16).gap(14).rounded(20).bg_surface().children(|ui| {
-            ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 64.0); about(ui, t) });
+            ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 64.0); about(ui, t, "") });
             ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Принять").primary().w_fill().clicked() { self.host.accept(t.id.clone()) }
                 if ui.button("Отклонить").w_fill().clicked() { self.host.app.cancel(&t.id, true, false) }
@@ -151,7 +215,7 @@ impl Screen {
             texture(ui, t, Sizing::FILL, HEIGHT, shown);
             ui.column().fill().p(16).text_color(WHITE).children(|ui| {
                 ui.row().w_fill().gap(12).children(|ui| {
-                    about(ui, t);
+                    about(ui, t, "В очереди: начнётся после текущих");
                     if t.status == Status::Active {
                         ui.text(format_args!("{}%", (part * 100.0) as u32)).text_size(28).font_bold().tabular_nums(true);
                     }
@@ -177,17 +241,61 @@ impl Screen {
             }
             pin(ui, &app.pin);
             ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
+            if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
+        });
+    }
+
+    fn message(&self, ui: &mut Ui<'_>, t: &TransferView, text: &str) {
+        ui.column().w_fill().p(16).gap(10).rounded(20).bg_surface().children(|ui| {
+            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                ui.text(format_args!("{}: {}", if t.incoming { "От" } else { "Для" }, t.peer)).w_fill().text_sm().muted().truncate();
+                if ui.button("Убрать").icon(IconName::Close).icon_only().tooltip("Убрать").small().ghost().clicked() { self.host.app.hide(&t.id, self.host.device) }
+            });
+            ui.text(text).w_fill().selectable().line_clamp(12);
+            if !t.incoming { return }
+            ui.row().gap(8).children(|ui| {
+                if ui.button("Скопировать").small().primary().clicked() { ui.copy_text(text) }
+                if let Some(link) = link(text) && ui.button("Открыть").small().clicked() { let _ = open::that_detached(link); }
+            });
+        });
+    }
+
+    fn known(&self, ui: &mut Ui<'_>) {
+        let known = self.host.app.known();
+        if known.is_empty() { ui.close_dialog("known") }
+        ui.dialog("known").title("Знакомые устройства").children(|ui| {
+            ui.text("Они входят без PIN и QR-кода, пока заходят хотя бы раз в 30 дней.").w_fill().text_sm().muted();
+            ui.scroll().w_fill().max_h(320).pr(16).gap(10).children(|ui| for (device, online) in &known {
+                ui.key(&device.id, |ui| ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(&device.name).w_fill().font_semibold().truncate();
+                        ui.text(if *online { "Сейчас в сети" } else { "Не в сети" }).text_sm().muted();
+                    });
+                    if ui.button("Забыть").small().aria_label(format_args!("Забыть {}", device.name)).clicked() { self.host.app.forget(&device.id) }
+                }));
+            });
         });
     }
 }
 
-fn ended(ui: &mut Ui<'_>, t: &TransferView) {
-    ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 48.0); about(ui, t) });
+/// Адрес, который можно открыть: сообщение целиком — одна ссылка.
+fn link(text: &str) -> Option<&str> {
+    let web = text.starts_with("https://") || text.starts_with("http://");
+    (web && !text.contains(|c: char| c.is_whitespace() || c == '"')).then_some(text)
 }
 
-fn about(ui: &mut Ui<'_>, t: &TransferView) {
+fn ended(ui: &mut Ui<'_>, t: &TransferView) {
+    ui.row().w_fill().gap(14).items_center().children(|ui| { icon(ui, t, 48.0); about(ui, t, "") });
+}
+
+fn size(t: &TransferView) -> String {
+    if t.files > 0 { format!("папка, файлов: {} · {}", t.files, format_size(t.size)) } else { format_size(t.size) }
+}
+
+/// offered — что написать о файле, который ещё не начали принимать.
+fn about(ui: &mut Ui<'_>, t: &TransferView, offered: &str) {
     let status = match t.status {
-        Status::Offered if t.incoming => String::new(),
+        Status::Offered if t.incoming => offered.into(),
         Status::Offered => "Ждём, пока получатель примет".into(),
         Status::Waiting => "Начинаем…".into(),
         Status::Active if let Some(paused) = t.paused => paused.into(),
@@ -200,7 +308,7 @@ fn about(ui: &mut Ui<'_>, t: &TransferView) {
     };
     ui.column().w_fill().gap(3).children(|ui| {
         ui.text(&t.name).w_fill().font_semibold().truncate();
-        ui.text(format_args!("{} · {}: {}", format_size(t.size), if t.incoming { "от" } else { "для" }, t.peer)).w_fill().text_sm().truncate();
+        ui.text(format_args!("{} · {}: {}", size(t), if t.incoming { "от" } else { "для" }, t.peer)).w_fill().text_sm().truncate();
         if !status.is_empty() { ui.text(status).w_fill().text_sm(); }
     });
 }

@@ -2,12 +2,13 @@ const $ = (id) => document.getElementById(id);
 const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
 const tab = String(Math.random()).slice(2);
-const myFiles = new Map(); // id передачи -> File, пока получатель не принял
-const queue = new Set(); // принятые файлы, которые ждут окончания текущей загрузки
+const myFiles = new Map(); // id передачи -> File или Blob папки, пока получатель не принял
+const queue = new Set(); // принятые файлы, которые ждут окончания текущих загрузок
 const rows = new Map(); // id передачи -> элемент списка
 let state = { devices: [], transfers: [] };
 let selected = null;
-let starting = { id: null, at: 0 };
+const starting = new Map(); // id передачи -> когда начали загрузку
+const frames = new Map(); // id передачи -> фрейм её загрузки
 
 async function api(path, options) {
   let res;
@@ -106,23 +107,28 @@ $('name').addEventListener('keydown', (event) => { if (event.key === 'Enter') $(
 
 // --- Отправка ---
 
-async function sendFiles(files) {
+// Файлы папки идут одним телом подряд. Blob их не читает, только ссылается.
+const asOffer = (item) => (item.files
+  ? { offer: { name: item.name, files: item.files.map(({ path, file }) => ({ name: path, size: file.size })) }, body: new Blob(item.files.map(({ file }) => file)) }
+  : { offer: { name: item.name, size: item.size }, body: item });
+
+// items: File или папка { name, files: [{ path, file }] }
+async function sendFiles(items) {
   showError();
-  if (!files.length) return;
+  if (!items.length) return;
   if (!state.devices.some((d) => d.id === selected)) return showError(new Error('Сначала выберите устройство'));
   try {
-    const { ids } = await api('/api/transfers', post({
-      to: selected, tab, files: files.map(({ name, size }) => ({ name, size })),
-    }));
-    ids.forEach((id, i) => myFiles.set(id, files[i]));
+    const offers = items.map(asOffer);
+    const { ids } = await api('/api/transfers', post({ to: selected, tab, files: offers.map(({ offer }) => offer) }));
+    ids.forEach((id, i) => myFiles.set(id, offers[i].body));
     startUploads(); // получатель мог принять раньше, чем пришёл этот ответ
   } catch (err) {
     showError(err);
   }
 }
 
-// shortcut: одна отправка на получателя, а браузер держит до 6 соединений с сервером;
-// если понадобится слать пяти и более устройствам сразу, перевести события на WebSocket.
+// shortcut: до двух отправок на получателя, а браузер держит до 6 соединений с сервером;
+// если понадобится слать трём и более устройствам сразу, ввести общую очередь отправок.
 function startUploads() {
   for (const t of state.transfers) {
     const file = myFiles.get(t.id);
@@ -143,6 +149,50 @@ $('files').addEventListener('change', () => {
   sendFiles(files);
 });
 
+$('pick-folder').hidden = !('webkitdirectory' in HTMLInputElement.prototype);
+$('pick-folder').addEventListener('click', () => $('folder').click());
+$('folder').addEventListener('change', () => {
+  const files = [...$('folder').files].map((file) => ({ path: file.webkitRelativePath, file }));
+  $('folder').value = '';
+  if (!files.length) return showError(new Error('В папке нет файлов'));
+  const [name] = files[0].path.split('/');
+  sendFiles([{ name, files: files.map(({ path, file }) => ({ path: path.slice(name.length + 1), file })) }]);
+});
+
+$('text-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  showError();
+  try {
+    await api('/api/text', post({ to: selected, text: $('text').value }));
+    $('text').value = '';
+    growText();
+  } catch (err) {
+    showError(err);
+  }
+});
+
+function growText() {
+  const text = $('text');
+  text.style.height = 'auto';
+  text.style.height = `${text.scrollHeight}px`;
+  $('send-text').disabled = $('pick').disabled || !text.value.trim();
+}
+$('text').addEventListener('input', growText);
+
+// Все файлы папки, которую перетащили: [{ path, file }].
+async function readFolder(folder, prefix = '') {
+  const found = [];
+  const reader = folder.createReader();
+  for (;;) {
+    const entries = await new Promise((resolve, reject) => { reader.readEntries(resolve, reject); }); // отдаёт по частям
+    if (!entries.length) return found;
+    for (const entry of entries) {
+      if (entry.isDirectory) found.push(...await readFolder(entry, `${prefix}${entry.name}/`));
+      else found.push({ path: prefix + entry.name, file: await new Promise((resolve, reject) => { entry.file(resolve, reject); }) });
+    }
+  }
+}
+
 const hasFiles = (event) => event.dataTransfer?.types.includes('Files');
 addEventListener('dragover', (event) => {
   if (!hasFiles(event)) return;
@@ -150,36 +200,75 @@ addEventListener('dragover', (event) => {
   document.body.classList.add('dragging');
 });
 addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('dragging'); });
-addEventListener('drop', (event) => {
+addEventListener('drop', async (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
   document.body.classList.remove('dragging');
-  const items = [...event.dataTransfer.items].filter((item) => item.kind === 'file');
-  const files = items.filter((item) => !item.webkitGetAsEntry()?.isDirectory).map((item) => item.getAsFile());
-  sendFiles(files);
-  if (files.length < items.length) showError(new Error('Папки не передаются, только файлы'));
+  // Всё нужно взять сразу: после первого ожидания браузер очищает перетащенное.
+  const dropped = [...event.dataTransfer.items].filter((item) => item.kind === 'file')
+    .map((item) => ({ entry: item.webkitGetAsEntry(), file: item.getAsFile() }));
+  try {
+    const items = await Promise.all(dropped.map(async ({ entry, file }) => (entry?.isDirectory ? { name: entry.name, files: await readFolder(entry) } : file)));
+    const full = items.filter((item) => !item.files || item.files.length);
+    await sendFiles(full);
+    if (full.length < items.length) showError(new Error('В папке нет файлов'));
+  } catch {
+    showError(new Error('Не удалось прочитать папку'));
+  }
 });
 
 // --- Получение ---
 
-const isStarting = (t) => t.id === starting.id && t.status === 'offered' && Date.now() - starting.at < 5000;
+const isStarting = (t) => t.status === 'offered' && Date.now() - (starting.get(t.id) ?? 0) < 5000;
 
-// Загружаем по одному файлу, чтобы загрузки не заняли все соединения браузера с сервером.
+// Больше двух сразу нельзя: загрузки заняли бы все соединения браузера с сервером.
+// iPhone и iPad (он называет себя Mac) спрашивают о каждой загрузке, поэтому там по одной.
+const AT_ONCE = /iPhone|iPad/.test(userAgent) || (userAgent.includes('Mac') && navigator.maxTouchPoints > 1) ? 1 : 2;
+
 function startDownloads() {
   const incoming = state.transfers.filter((t) => t.incoming);
-  if (incoming.some((t) => ['waiting', 'active'].includes(t.status) || isStarting(t))) return;
-  const next = incoming.find((t) => queue.has(t.id) && t.status === 'offered');
-  if (!next) return queue.clear();
-  queue.delete(next.id);
-  starting = { id: next.id, at: Date.now() };
-  // Именно фрейм: переход по ссылке в самой странице Safari считает уходом и обрывает её соединения.
-  $('download-frame').src = `/api/transfers/${next.id}/download`;
+  const waiting = incoming.filter((t) => queue.has(t.id) && t.status === 'offered');
+  const busy = incoming.filter((t) => ['waiting', 'active'].includes(t.status) || isStarting(t)).length;
+  for (const { id } of waiting.slice(0, Math.max(0, AT_ONCE - busy))) {
+    queue.delete(id);
+    starting.set(id, Date.now());
+    // Именно фрейм: переход по ссылке в самой странице Safari считает уходом и обрывает её соединения.
+    const frame = document.createElement('iframe');
+    frame.hidden = true;
+    frame.src = `/api/transfers/${id}/download`;
+    frames.get(id)?.remove();
+    frames.set(id, frame);
+    document.body.append(frame);
+  }
 }
 
 function accept(id) {
   queue.add(id);
   startDownloads();
   render();
+}
+
+const isUndecided = (t) => t.incoming && t.status === 'offered' && !queue.has(t.id) && !isStarting(t);
+
+$('accept-all').addEventListener('click', () => {
+  for (const t of state.transfers.filter(isUndecided)) queue.add(t.id);
+  startDownloads();
+  render();
+});
+
+// navigator.clipboard работает только по HTTPS, поэтому копируем по-старому.
+function copy(text, button) {
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.readOnly = true;
+  field.className = 'sr-only';
+  document.body.append(field);
+  field.select();
+  const copied = document.execCommand('copy');
+  field.remove();
+  button.focus();
+  button.textContent = copied ? 'Скопировано' : 'Не удалось';
+  setTimeout(() => { button.textContent = 'Скопировать'; }, 1500);
 }
 
 // --- Узоры: canvas, где один пиксель — одна клетка; растягивает его CSS ---
@@ -257,7 +346,7 @@ function statusText(t) {
   switch (t.status) {
     case 'offered':
       if (!t.incoming) return 'Ждём, пока получатель примет';
-      if (queue.has(t.id)) return 'В очереди: начнётся после текущей загрузки';
+      if (queue.has(t.id)) return 'В очереди: начнётся после текущих';
       return isStarting(t) ? 'Начинаем…' : '';
     case 'waiting': return 'Начинаем…';
     case 'active': return t.paused ?? `${formatSize(t.speed)}/с · передано ${formatSize(t.sent)}`;
@@ -266,6 +355,8 @@ function statusText(t) {
     default: return t.reason;
   }
 }
+
+const sizeText = (t) => (t.files ? `папка, файлов: ${t.files} · ${formatSize(t.size)}` : formatSize(t.size));
 
 function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;
@@ -280,14 +371,33 @@ function createRow(id) {
   return row;
 }
 
+// Ссылкой считается сообщение, в котором больше ничего нет.
+const isLink = (text) => /^https?:\/\/\S+$/.test(text) && URL.canParse(text);
+
+function renderMessage(t) {
+  if (rows.has(t.id)) return;
+  const row = $('text-template').content.firstElementChild.cloneNode(true);
+  setText(row.querySelector('.meta'), `${t.incoming ? 'От' : 'Для'}: ${t.peer}`);
+  setText(row.querySelector('.text'), t.text);
+  row.querySelector('.actions').hidden = !t.incoming;
+  const button = row.querySelector('.copy');
+  button.addEventListener('click', () => copy(t.text, button));
+  row.querySelector('.hide').addEventListener('click', () => api(`/api/transfers/${t.id}/hide`, post({})).catch(showError));
+  const open = row.querySelector('.open');
+  if (isLink(t.text)) open.href = t.text; else open.hidden = true;
+  rows.set(t.id, row);
+  $('transfers').prepend(row);
+}
+
 function renderTransfer(t) {
+  if (t.text !== undefined) return renderMessage(t);
   const row = rows.get(t.id) ?? createRow(t.id);
-  const undecided = t.incoming && t.status === 'offered' && !queue.has(t.id) && !isStarting(t);
+  const undecided = isUndecided(t);
   const running = ['offered', 'waiting', 'active'].includes(t.status);
   row.dataset.status = t.status;
   row.dataset.view = undecided ? 'offer' : running ? 'running' : 'ended';
   setText(row.querySelector('.file-name'), t.name);
-  setText(row.querySelector('.meta'), `${formatSize(t.size)} · ${t.incoming ? 'от' : 'для'}: ${t.peer}`);
+  setText(row.querySelector('.meta'), `${sizeText(t)} · ${t.incoming ? 'от' : 'для'}: ${t.peer}`);
   setText(row.querySelector('.status'), statusText(t));
   const percent = t.size ? Math.floor((t.sent / t.size) * 100) : 100;
   setText(row.querySelector('.percent'), t.status === 'active' ? `${percent}%` : '');
@@ -324,6 +434,8 @@ function renderDevices() {
   for (const el of old.values()) el.remove();
   $('no-devices').hidden = state.devices.length > 0;
   $('pick').disabled = !state.devices.some((d) => d.id === selected);
+  $('pick-folder').disabled = $('pick').disabled;
+  $('send-text').disabled = $('pick').disabled || !$('text').value.trim();
 }
 
 function render() {
@@ -331,9 +443,15 @@ function render() {
   renderDevices();
   const ids = new Set(state.transfers.map((t) => t.id));
   for (const [id, row] of rows) {
-    if (!ids.has(id)) { row.remove(); rows.delete(id); }
+    if (!ids.has(id)) {
+      row.remove();
+      rows.delete(id);
+      frames.get(id)?.remove();
+      for (const map of [frames, starting, queue]) map.delete(id);
+    }
   }
   state.transfers.forEach(renderTransfer);
+  $('accept-all').hidden = $('offers').children.length < 2;
   $('offers-section').hidden = !$('offers').children.length;
   $('transfers-section').hidden = !$('transfers').children.length;
   $('empty').hidden = rows.size > 0;

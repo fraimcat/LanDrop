@@ -18,6 +18,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::server::{App, Options};
 
 const MB: u64 = 1024 * 1024;
+const MAX_SAFE: u64 = (1 << 53) - 1;
 type Body = UnsyncBoxBody<Bytes, std::io::Error>;
 
 /// Задача, которая прекращается вместе со своим владельцем: так обрывается соединение.
@@ -30,7 +31,7 @@ impl<T> Drop for Task<T> {
 struct Server { app: Arc<App>, port: u16 }
 
 async fn start(change: impl FnOnce(&mut Options)) -> Server {
-    let mut options = Options { grace: Duration::from_secs(10), answer: Duration::from_secs(30), stall: Duration::from_secs(120) };
+    let mut options = Options { grace: Duration::from_secs(10), answer: Duration::from_secs(30), stall: Duration::from_secs(120), devices: None };
     change(&mut options);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -202,6 +203,96 @@ async fn empty_file() {
 fn memory() -> u64 {
     let ps = std::process::Command::new("ps").args(["-o", "rss=", "-p", &std::process::id().to_string()]).output();
     ps.ok().and_then(|out| String::from_utf8(out.stdout).ok()?.trim().parse::<u64>().ok()).unwrap_or(0) / 1024
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_reaches_a_browser_as_a_zip() {
+    let (_, sender, receiver) = pair(|_| {}).await;
+    let files = [("фото/1.jpg", vec![1u8; 300_000]), ("../../побег.txt", b"x".to_vec()), ("пусто", Vec::new()), ("фото/2.jpg", vec![2; 200_000])];
+    let list: Vec<_> = files.iter().map(|(name, data)| json!({ "name": name, "size": data.len() })).collect();
+    let to = receiver.state.borrow()["me"]["id"].clone();
+    let reply = sender.post("/api/transfers", json!({ "to": to, "tab": "t", "files": [{ "name": "Отпуск", "files": list }] })).await;
+    let id = serde_json::from_slice::<Value>(&reply.body).unwrap()["ids"][0].as_str().unwrap().to_owned();
+    let body: Vec<u8> = files.iter().flat_map(|f| f.1.clone()).collect();
+    assert_eq!(receiver.status(&id, "offered").await["files"], 4);
+    let mut download = receiver.accept(&id);
+    sender.status(&id, "waiting").await;
+    let size = body.len() as u64;
+    // Границы кусков не совпадают с границами файлов.
+    let mut upload = sender.upload(&id, streamed(stream::iter(body.chunks(77_777).map(Bytes::copy_from_slice).collect::<Vec<_>>())), size);
+    let (response, _connection) = finish(&mut download).await.unwrap();
+    assert!(response.headers()["content-disposition"].to_str().unwrap().contains(".zip"));
+    let length: usize = response.headers()["content-length"].to_str().unwrap().parse().unwrap();
+    let archive = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!((archive.len(), finish(&mut upload).await), (length, Some(204)));
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+    for (i, name) in ["фото/1.jpg", "_/_/побег.txt", "пусто", "фото/2.jpg"].iter().enumerate() {
+        let mut file = archive.by_index(i).unwrap();
+        assert_eq!(file.name().unwrap(), *name);
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut file, &mut data).unwrap(); // заодно сверяет контрольную сумму
+        assert!(data == files[i].1);
+    }
+    receiver.status(&id, "done").await;
+
+    // Пустой список и размеры, которые не складываются, не принимаются.
+    for bad in [json!([]), json!([{ "name": "a", "size": MAX_SAFE }, { "name": "b", "size": MAX_SAFE }])] {
+        assert_eq!(sender.post("/api/transfers", json!({ "to": to, "tab": "t", "files": [{ "name": "x", "files": bad }] })).await.status, 400);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn text_arrives_at_once_and_only_to_its_recipient() {
+    let (server, sender, receiver) = pair(|_| {}).await;
+    let other = server.join("Третий").await;
+    let to = receiver.state.borrow()["me"]["id"].clone();
+    let send = |text: String| sender.post("/api/text", json!({ "to": to, "text": text }));
+    assert_eq!(send("  Код: 42\r\n\tдва\u{202e}  ".into()).await.status, 204);
+    let state = receiver.until(|s| s["transfers"][0]["text"].is_string()).await;
+    assert_eq!(state["transfers"][0]["text"], "Код: 42\n\tдва");
+    assert_eq!((&state["transfers"][0]["status"], &state["transfers"][0]["incoming"]), (&json!("done"), &json!(true)));
+    assert_eq!(other.state.borrow()["transfers"], json!([]));
+    // Убрал один — у второго осталось. Чужой не может.
+    let hide = format!("/api/transfers/{}/hide", state["transfers"][0]["id"].as_str().unwrap());
+    assert_eq!(other.post(&hide, json!({})).await.status, 404);
+    assert_eq!(receiver.post(&hide, json!({})).await.status, 204);
+    receiver.until(|s| s["transfers"] == json!([])).await;
+    assert_eq!(sender.state.borrow()["transfers"].as_array().unwrap().len(), 1);
+    assert_eq!(send(" \n ".into()).await.status, 400);
+    assert_eq!(send("я".repeat(10_000)).await.status, 204);
+    assert_eq!(send("я".repeat(10_001)).await.status, 413);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn known_device_survives_a_restart_until_forgotten() {
+    let folder = std::env::temp_dir().join(format!("landrop-devices-{}", std::process::id()));
+    let path = folder.join("devices.json");
+    let options = |path: &std::path::Path| { let path = path.to_owned(); move |o: &mut Options| o.devices = Some(path) };
+    let first = start(options(&path)).await;
+    let mut device = first.join("Телефон").await;
+    assert_eq!(device.post("/api/name", json!({ "name": "Телефон Алисы" })).await.status, 204);
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&path).unwrap().permissions()) & 0o777, 0o600);
+
+    // Новый сервер с тем же файлом: входить не нужно.
+    let second = start(options(&path)).await;
+    device.server = second.clone();
+    device.open_tab().await;
+    let me = device.until(|s| s["me"]["name"] == "Телефон Алисы").await["me"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(second.app.known().iter().map(|(d, online)| (d.name.as_str(), *online)).collect::<Vec<_>>(), [("Телефон Алисы", true)]);
+
+    let sender = second.join("Ноутбук").await;
+    let id = sender.offer(&device, "a.bin", 10).await;
+    second.app.forget(&me);
+    assert_eq!(sender.status(&id, "failed").await["reason"], "Устройство отключено");
+    assert_eq!(device.post("/api/name", json!({ "name": "x" })).await.status, 401);
+    let third = start(options(&path)).await;
+    assert_eq!(third.app.known().iter().map(|(d, _)| d.name.as_str()).collect::<Vec<_>>(), ["Ноутбук"]);
+
+    // Давно не заходило — забывается само.
+    std::fs::write(&path, r#"[{"secret":"s","name":"старый","seen":1}]"#).unwrap();
+    assert!(start(options(&path)).await.app.known().is_empty());
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

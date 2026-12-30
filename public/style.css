@@ -120,7 +120,16 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 .device:has(:checked) { background: var(--ink); color: var(--page); }
 .device:has(:focus-visible) { outline: 3px solid #5c84ff; outline-offset: 2px; }
 #no-devices { max-width: 24rem; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
-#pick { width: 100%; min-height: 3.75rem; margin-top: 1.25rem; border-radius: 1.25rem; font-size: 1.125rem; }
+button:disabled { color: var(--soft); cursor: default; }
+.pick { display: flex; gap: 0.5rem; margin-top: 1.25rem; }
+.pick button { min-height: 3.75rem; border-radius: 1.25rem; font-size: 1.125rem; }
+#pick { flex: 1; }
+#text-form { display: flex; align-items: stretch; gap: 0.5rem; margin-top: 1.25rem; }
+#text { flex: 1; min-width: 0; min-height: 3rem; max-height: 9rem; padding: 0.75rem 1rem; background: var(--raised); border: 0; border-radius: 0.875rem; color: inherit; font: inherit; resize: none; }
+#text::placeholder { color: var(--soft); opacity: 1; }
+.title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
+.title h2 { margin: 0; }
+.title button { min-height: 2.5rem; padding: 0.25rem 1rem; }
 .desktop { display: none; margin-top: 0.75rem; text-align: center; }
 @media (hover: hover) and (pointer: fine) { .desktop { display: block; } }
 #error { margin-top: 0.75rem; }
@@ -148,6 +157,17 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 [data-view="ended"] canvas { width: 3rem; height: 3rem; border-radius: 0.75rem; }
 [data-view="ended"]:not([data-status="done"]) canvas { opacity: 0.3; filter: grayscale(1); }
 [data-status="failed"] .status { color: var(--error); }
+
+/* Сообщение */
+.message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 1rem; background: var(--raised); border-radius: 1.25rem; }
+.message .meta { color: var(--soft); }
+.message > .text, .message > .actions { grid-column: 1 / -1; }
+.message .hide { width: 2.75rem; margin: -0.625rem -0.625rem -0.625rem 0; padding: 0; background: none; color: var(--soft); font-size: 1.5rem; font-weight: 400; line-height: 1; }
+.hide::before { content: "×"; }
+.message .text { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
+.message .actions { margin-top: 0.25rem; }
+.message button, .open { min-height: 2.75rem; padding: 0.5rem 1.125rem; border-radius: 0.875rem; }
+.open { display: grid; place-items: center; background: color-mix(in srgb, var(--ink) 9%, transparent); color: inherit; font-weight: 600; text-decoration: none; }
 
 /* Идёт передача: вся карточка — полоса прогресса */
 [data-view="running"] { min-height: 8.5rem; padding: 1rem; background: var(--track); color: #fff; align-items: start; }
