@@ -554,9 +554,22 @@ async fn only_a_new_device_moves_to_the_stable_address() {
     let phone = server.join("Телефон").await;
     let ask = async |cookie: &str| serde_json::from_slice::<Value>(&server.call("GET", "/api/address", &[("Cookie", cookie)], "").await.body).unwrap()["url"].clone();
     assert_eq!(ask("").await, Value::Null);
-    server.app.set_address("http://landrop.local:8000".into());
+    server.app.set_address(Some("http://landrop.local:8000".into()), None);
     assert_eq!((ask("").await, ask(&phone.cookie).await), (json!("http://landrop.local:8000"), Value::Null));
     // Странице можно проверить, открывается ли имя, и больше никаких чужих адресов.
     let page = server.call("GET", "/", &[], "").await;
     assert_eq!(page.headers["content-security-policy"], "default-src 'self'; img-src 'self' http://landrop.local:8000; frame-ancestors 'none'");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_computers_behind_one_address_both_remember_the_device() {
+    let (mac, linux) = (start(|_| {}).await, start(|_| {}).await);
+    let (on_mac, on_linux) = (mac.join("Телефон").await.cookie, linux.join("Телефон").await.cookie);
+    let name = |cookie: &str| cookie.split_once('=').unwrap().0.to_owned();
+    assert_ne!(name(&on_mac), name(&on_linux)); // иначе браузер заменил бы одну другой
+    let old = format!("landrop={}", on_mac.split_once('=').unwrap().1);
+    let both = format!("{on_mac}; {on_linux}");
+    for (server, cookie, status) in [(&mac, &both, 204), (&linux, &both, 204), (&mac, &old, 204), (&mac, &on_linux, 401)] {
+        assert_eq!(server.call("POST", "/api/name", &[("Cookie", cookie)], r#"{"name":"Телефон"}"#).await.status, status);
+    }
 }

@@ -174,6 +174,8 @@ pub struct App {
     state: Mutex<State>,
     /// Постоянный адрес, http://landrop.local:8000. Пустой, пока имя не занято.
     address: Mutex<Option<String>>,
+    /// Адрес LanDrop на другом компьютере, если постоянный адрес держит он.
+    other: Mutex<Option<String>>,
     /// Меняется при каждом изменении. Вкладки забирают состояние целиком, поэтому после обрыва догонять нечего.
     version: watch::Sender<u64>,
 }
@@ -184,12 +186,13 @@ fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-fn random_id() -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<16>()) }
+pub fn random_id() -> String { base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random::<16>()) }
 
 fn unix_now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() }
 
+/// Имя у каждого входа своё: адрес landrop.local у всех компьютеров общий, и вход на одном стирал бы вход на другом.
 fn session(secret: &str) -> HeaderValue {
-    HeaderValue::try_from(format!("landrop={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age={REMEMBER}")).unwrap()
+    HeaderValue::try_from(format!("landrop-{}={secret}; Path=/; HttpOnly; SameSite=Lax; Max-Age={REMEMBER}", &secret[..8])).unwrap()
 }
 
 fn clean_part(value: &str) -> String {
@@ -348,14 +351,18 @@ impl App {
                 last_push: Instant::now(),
             }),
             address: Mutex::default(),
+            other: Mutex::default(),
             version: watch::Sender::new(0),
         })
     }
 
     pub fn address(&self) -> Option<String> { self.address.lock().unwrap().clone() }
 
-    pub fn set_address(&self, url: String) {
-        *self.address.lock().unwrap() = Some(url);
+    pub fn other(&self) -> Option<String> { self.other.lock().unwrap().clone() }
+
+    pub fn set_address(&self, ours: Option<String>, other: Option<String>) {
+        *self.address.lock().unwrap() = ours;
+        *self.other.lock().unwrap() = other;
         self.version.send_modify(|v| *v += 1);
     }
 
@@ -763,8 +770,9 @@ impl App {
         if req.headers().contains_key(header::ORIGIN) && text(header::ORIGIN) != format!("http://{}", text(header::HOST)) {
             return fail(StatusCode::FORBIDDEN, "Запрос с чужой страницы");
         }
-        let secret = text(header::COOKIE).split(';').find_map(|c| c.trim().strip_prefix("landrop="));
-        let device = secret.and_then(|secret| self.lock().devices.iter().position(|d| d.secret == secret));
+        // «landrop» без номера осталась от версий до 1.4.0
+        let secrets: Vec<_> = text(header::COOKIE).split(';').filter_map(|c| c.trim().split_once('=')).filter(|(name, _)| name.starts_with("landrop")).map(|(_, secret)| secret).collect();
+        let device = self.lock().devices.iter().position(|d| secrets.contains(&d.secret.as_str()));
 
         let method = req.method().clone();
         match (&method, path.as_str()) {

@@ -1,31 +1,73 @@
 //! Постоянный адрес: LanDrop отвечает устройствам в сети, кто здесь landrop.local (mDNS).
+//! Имя одно на сеть: если его держит LanDrop на другом компьютере, этот ждёт, пока оно освободится.
 
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
 use std::time::Duration;
 
-use mdns_sd::{DaemonEvent, IfKind, RRType, ServiceDaemon, ServiceInfo};
+use mdns_sd::{DaemonEvent, IfKind, RRType, ServiceDaemon, ServiceEvent, ServiceInfo};
+
+const SERVICE: &str = "_landrop._tcp.local.";
+const HOST: &str = "landrop.local.";
 
 /// Пока это значение живо, имя работает.
 pub struct Name(ServiceDaemon);
 
-/// ready получает адрес, когда имя готово, и ещё раз, если его пришлось сменить: второй LanDrop в сети станет landrop-2.local.
-pub fn announce(port: u16, ready: impl Fn(String) + Send + 'static) -> mdns_sd::Result<Name> {
+enum Event { Found(ServiceEvent), Own(DaemonEvent) }
+
+/// changed получает наш адрес, когда имя занято нами, и адрес другого LanDrop, когда оно занято им.
+pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Send + 'static) -> mdns_sd::Result<Name> {
     let name = Name(ServiceDaemon::new()?);
-    name.0.disable_interface(IfKind::IPv6)?; // сервер слушает только IPv4
-    let events = name.0.monitor()?;
-    let mut host = "landrop.local.".to_owned();
-    name.0.register(ServiceInfo::new("_landrop._tcp.local.", "LanDrop", &host, "", port, None)?.enable_addr_auto())?;
-    std::thread::spawn(move || for event in events {
-        match event {
-            DaemonEvent::NameChange(change) if change.rr_type == RRType::A => host = change.new_name,
-            DaemonEvent::Announce(..) => ready(format!("http://{}:{port}", host.trim_end_matches('.'))),
-            _ => {}
+    let daemon = name.0.clone();
+    daemon.disable_interface(IfKind::IPv6)?; // сервер слушает только IPv4
+    let (own, found) = (daemon.monitor()?, daemon.browse(SERVICE)?);
+    // Своё имя у каждого запуска, чтобы отличать себя от других.
+    let mut service = ServiceInfo::new(SERVICE, &format!("LanDrop {}", crate::server::random_id()), HOST, "", port, None)?.enable_addr_auto();
+    service.set_host_ttl(10)?; // секунд; обычные 120 — и две минуты имя вело бы на прежний компьютер, если он пропал не попрощавшись
+    let me = service.get_fullname().to_owned();
+    let (send, events) = mpsc::channel();
+    let also = send.clone();
+    thread::spawn(move || for event in own { if send.send(Event::Own(event)).is_err() { return } });
+    thread::spawn(move || for event in found { if also.send(Event::Found(event)).is_err() { return } });
+    thread::spawn(move || {
+        let mut other: Option<(String, String)> = None; // запись другого LanDrop и его адрес
+        let mut ours = false;
+        let mut pause = Duration::from_secs(1); // столько ищем другой, прежде чем занять имя
+        loop {
+            let event = if ours || other.is_some() { events.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { events.recv_timeout(pause) };
+            match event {
+                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => ours = daemon.register(service.clone()).is_ok(),
+                Ok(Event::Found(ServiceEvent::ServiceResolved(s))) if s.host.eq_ignore_ascii_case(HOST) && !s.fullname.eq_ignore_ascii_case(&me) => {
+                    // По IP, а не по имени: на части компьютеров имена .local не открываются.
+                    let Some(ip) = s.get_addresses_v4().into_iter().min_by_key(|ip| (!ip.is_private(), *ip)) else { continue };
+                    let new = Some((s.fullname.clone(), format!("http://{ip}:{}", s.port)));
+                    if other == new { continue }
+                    other = new;
+                    if !ours { changed(None, other.clone().map(|o| o.1)) }
+                }
+                Ok(Event::Found(ServiceEvent::ServiceRemoved(_, gone))) if other.as_ref().is_some_and(|o| o.0.eq_ignore_ascii_case(&gone)) => {
+                    other = None;
+                    pause = Duration::from_secs(1);
+                    if !ours { changed(None, None) }
+                }
+                // Имя заняли раньше нас: уступаем, landrop-2.local никто не знает.
+                Ok(Event::Own(DaemonEvent::NameChange(change))) if ours && change.rr_type == RRType::A => {
+                    let _ = daemon.unregister(&me);
+                    ours = false;
+                    pause = Duration::from_secs(5);
+                    changed(None, other.clone().map(|o| o.1));
+                }
+                Ok(Event::Own(DaemonEvent::Announce(..))) if ours => changed(Some(format!("http://{}:{port}", HOST.trim_end_matches('.'))), None),
+                _ => {}
+            }
         }
     });
     Ok(name)
 }
 
 impl Drop for Name {
-    /// Прощается с сетью: иначе устройства ещё пару минут искали бы LanDrop на прежнем месте.
+    /// Прощается с сетью: иначе устройства ещё искали бы LanDrop на прежнем месте.
     fn drop(&mut self) {
         if let Ok(done) = self.0.shutdown() { let _ = done.recv_timeout(Duration::from_secs(1)); }
     }

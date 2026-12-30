@@ -43,7 +43,10 @@ fn addresses() -> Vec<(String, IpAddr)> {
 /// Без постоянного имени LanDrop работает как раньше, по адресу с цифрами.
 fn announce(app: &Arc<App>, port: u16) -> Option<name::Name> {
     let app = app.clone();
-    name::announce(port, move |url| app.set_address(url)).inspect_err(|e| eprintln!("Имя landrop.local недоступно: {e}")).ok()
+    name::announce(port, move |ours, other| {
+        if let Some(url) = &other { println!("LanDrop уже открыт на другом компьютере: {url}") }
+        app.set_address(ours, other);
+    }).inspect_err(|e| eprintln!("Имя landrop.local недоступно: {e}")).ok()
 }
 
 fn main() {

@@ -116,6 +116,8 @@ impl Screen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.focused = ui.window_focused();
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
+        // Начатую передачу сообщение не закрывает.
+        if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { return elsewhere(ui, &url) }
         let view = self.host.app.view(self.host.device);
         self.previews.retain(|(id, _), _| view.transfers.iter().any(|t| t.id == *id));
         for t in view.transfers.iter().filter(|t| t.preview) {
@@ -456,6 +458,16 @@ impl Screen {
             });
         });
     }
+}
+
+/// Вместо всего окна, когда LanDrop уже открыт на другом компьютере: у двух были бы разные списки устройств.
+fn elsewhere(ui: &mut Ui<'_>, url: &str) {
+    ui.column().fill().p(24).gap(14).items_center().justify_center().children(|ui| {
+        ui.title("LanDrop уже открыт на другом компьютере");
+        ui.text("Откройте его в браузере, чтобы передавать файлы. Это окно закроется.").muted();
+        if ui.button("Открыть в браузере").primary().large().clicked() && open::that_detached(url).is_ok() { ui.quit() }
+        ui.text(format_args!("http://landrop.local:{}", url.rsplit(':').next().unwrap_or_default())).text_sm().muted().selectable();
+    });
 }
 
 /// Адрес, который можно открыть: сообщение целиком — одна ссылка.
