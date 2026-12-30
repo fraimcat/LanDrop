@@ -172,6 +172,8 @@ pub struct App {
     options: Options,
     on_token_used: Box<dyn Fn(&App) + Send + Sync>,
     state: Mutex<State>,
+    /// Постоянный адрес, http://landrop.local:8000. Пустой, пока имя не занято.
+    address: Mutex<Option<String>>,
     /// Меняется при каждом изменении. Вкладки забирают состояние целиком, поэтому после обрыва догонять нечего.
     version: watch::Sender<u64>,
 }
@@ -345,8 +347,16 @@ impl App {
                 connections: 0,
                 last_push: Instant::now(),
             }),
+            address: Mutex::default(),
             version: watch::Sender::new(0),
         })
+    }
+
+    pub fn address(&self) -> Option<String> { self.address.lock().unwrap().clone() }
+
+    pub fn set_address(&self, url: String) {
+        *self.address.lock().unwrap() = Some(url);
+        self.version.send_modify(|v| *v += 1);
     }
 
     pub fn token(&self) -> String { self.lock().token.clone() }
@@ -743,7 +753,7 @@ impl App {
             if let Some((content_type, body)) = file {
                 // no-store: с no-cache Safari после обновления брал старый скрипт из памяти
                 let mut res = reply(StatusCode::OK, content_type, full(body));
-                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'self'; img-src 'self'; frame-ancestors 'none'"));
+                res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!("default-src 'self'; img-src 'self' {}; frame-ancestors 'none'", self.address().unwrap_or_default())).unwrap());
                 return Ok(res);
             }
         }
@@ -759,6 +769,8 @@ impl App {
         let method = req.method().clone();
         match (&method, path.as_str()) {
             (&Method::POST, "/api/login") => return self.login(req, ip, device.is_some()).await,
+            // Знакомому устройству адрес не меняем: на новом ему пришлось бы входить заново.
+            (&Method::GET, "/api/address") => return Ok(send_json(StatusCode::OK, json!({ "url": self.address().filter(|_| device.is_none()) }))),
             (&Method::GET, "/api/events") => {
                 let query = req.uri().query().unwrap_or_default();
                 let tab = form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "tab").map(|(_, v)| v.into_owned());

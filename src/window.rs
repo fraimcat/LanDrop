@@ -352,7 +352,7 @@ impl Screen {
                     if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
                     ui.column().w_fill().gap(3).items_center().children(|ui| {
                         ui.text("Или откройте адрес и введите PIN").muted();
-                        for url in self.urls.iter().take(MAX_URLS) { ui.text(url).selectable(); }
+                        for url in app.address().iter().chain(&self.urls).take(MAX_URLS) { ui.text(url).selectable(); }
                     });
                 } else {
                     ui.text("Локальная сеть не найдена. Подключитесь к Wi-Fi или кабелю и откройте LanDrop заново.").w_fill().text_align(Align::Center);

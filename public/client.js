@@ -87,7 +87,23 @@ async function login(credentials) {
   connect();
 }
 
-function enter() {
+// Вход запоминается за адресом страницы, а адрес с цифрами роутер может сменить. Поэтому новое устройство
+// переходит на постоянный, если он у него открывается: старые Android и гостевые сети таких имён не понимают.
+async function stableAddress() {
+  const { url } = await api('/api/address').catch(() => ({}));
+  if (!url || url === location.origin || location.hostname === 'localhost') return null;
+  return new Promise((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve(url);
+    image.onerror = () => resolve(null);
+    setTimeout(() => resolve(null), 2500);
+    image.src = `${url}/icon.png`;
+  });
+}
+
+async function enter() {
+  const url = await stableAddress();
+  if (url) { location.replace(`${url}/${location.hash}`); return; }
   const token = location.hash.match(/^#t=(.+)/)?.[1];
   if (!token) return connect();
   history.replaceState(null, '', '/');

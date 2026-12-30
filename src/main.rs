@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod host;
+mod name;
 mod notify;
 mod open;
 mod preview;
@@ -15,6 +16,7 @@ mod zip;
 use std::io::ErrorKind;
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use qrcode::{QrCode, render::unicode::Dense1x2};
@@ -36,6 +38,12 @@ fn addresses() -> Vec<(String, IpAddr)> {
         far as u8 * 2 + !ip.starts_with("192.168.") as u8
     });
     list
+}
+
+/// Без постоянного имени LanDrop работает как раньше, по адресу с цифрами.
+fn announce(app: &Arc<App>, port: u16) -> Option<name::Name> {
+    let app = app.clone();
+    name::announce(port, move |url| app.set_address(url)).inspect_err(|e| eprintln!("Имя landrop.local недоступно: {e}")).ok()
 }
 
 fn main() {
@@ -77,9 +85,11 @@ fn main() {
             let wake = wake.clone();
             move || if let Some(waker) = &*wake.borrow() { waker.wake() }
         });
+        let mut name = None;
         let server = listener.map(|listener| {
             let app = App::new(options, |_| {});
             runtime.spawn(app.clone().serve(listener));
+            name = announce(&app, port);
             let host = Host::new(app, dirs::download_dir().unwrap_or_else(std::env::temp_dir), runtime.handle().clone());
             runtime.spawn(host.clone().run(move || if let Some(waker) = &*wake.borrow() { waker.wake() }));
             Screen::new(host, urls, update.clone())
@@ -88,6 +98,7 @@ fn main() {
             eprintln!("Не удалось открыть окно: {e}\nБез окна: landrop --console");
             std::process::exit(1);
         }
+        drop(name); // до перезапуска: новой версии нужно то же имя
         runtime.shutdown_timeout(Duration::from_secs(1)); // недокачанные файлы удаляются
         update.restart(target);
         return;
@@ -117,10 +128,11 @@ fn main() {
     if addresses.is_empty() {
         println!("Локальная сеть не найдена: подключитесь к Wi-Fi или кабелю и перезапустите LanDrop.");
     } else {
-        println!("С других устройств:");
+        println!("С других устройств:  http://landrop.local:{port}, а если не открывается:");
         for (name, ip) in &addresses { println!("  http://{ip}:{port}  ({name})") }
     }
     println!("\nPIN-код: {}", app.pin);
     show_code(&app);
+    let _name = announce(&app, port);
     runtime.block_on(app.serve(listener));
 }
