@@ -65,8 +65,8 @@ pub struct Screen {
     selected: Vec<String>,
     /// Файлы из меню Finder или Проводника, которым ещё не выбрали получателя.
     staged: Vec<PathBuf>,
-    /// Миниатюры по id передачи; None — не прочиталась.
-    previews: HashMap<String, Option<Bitmap>>,
+    /// Миниатюры по id передачи и тому, серая ли; None — не прочиталась.
+    previews: HashMap<(String, bool), Option<Bitmap>>,
     error: String,
     /// Панель подключения свёрнута в маленький QR-код.
     collapsed: bool,
@@ -111,9 +111,15 @@ impl Screen {
         self.focused = ui.window_focused();
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
         let view = self.host.app.view(self.host.device);
-        self.previews.retain(|id, _| view.transfers.iter().any(|t| t.id == *id));
+        self.previews.retain(|(id, _), _| view.transfers.iter().any(|t| t.id == *id));
         for t in view.transfers.iter().filter(|t| t.preview) {
-            self.previews.entry(t.id.clone()).or_insert_with(|| Bitmap::from_png(&self.host.app.preview(&t.id)?).ok());
+            self.previews.entry((t.id.clone(), is_gray(t))).or_insert_with(|| {
+                let photo = Bitmap::from_png(&self.host.app.preview(&t.id)?).ok()?;
+                if !is_gray(t) { return Some(photo) }
+                let (width, height) = photo.size();
+                let pixels: Vec<u8> = photo.rgba().chunks_exact(4).flat_map(|p| { let v = gray([p[0], p[1], p[2]]); [v, v, v, p[3]] }).collect();
+                Bitmap::from_rgba(width, height, pixels)
+            });
         }
         // 0 — панель подключения развёрнута, 1 — свёрнута в маленький QR-код поверх содержимого.
         let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
@@ -247,7 +253,7 @@ impl Screen {
     }
 
     fn icon(&self, ui: &mut Ui<'_>, t: &TransferView, size: f32) {
-        ui.stack().w(size).h(size).rounded(size * 0.24).overflow_hidden().children(|ui| match self.previews.get(&t.id) {
+        ui.stack().w(size).h(size).rounded(size * 0.24).overflow_hidden().opacity(if is_gray(t) { 0.3 } else { 1.0 }).children(|ui| match self.previews.get(&(t.id.clone(), is_gray(t))) {
             Some(Some(photo)) => { ui.image(photo).size(size, size); }
             _ => texture(ui, t, size, size, 1.0),
         });
@@ -463,30 +469,40 @@ fn format_time(seconds: u64) -> String {
     }
 }
 
-/// Те же узоры, что на странице: цвета, на которых читается белый текст, и вид рисунка.
-const TEXTURES: [(&[u32], fn(f32, f32) -> f32); 5] = [
-    (&[0x24439f, 0x3159c9, 0x3f68dc], |_, y| if y % 2.0 == 1.0 { 0.0 } else { 0.4 + noise(9.0, y) * 0.6 }),
-    (&[0x8a3411, 0xbf4a17], |x, y| (x + y) % 2.0 * 0.9),
-    (&[0x33560f, 0x436e17, 0x4d7c1c], noise),
-    (&[0x6f2350, 0x8f3269, 0xb04583], |_, y| noise(3.0, y)),
-    (&[0x523d9f, 0x6049b6, 0x6f57c8], noise),
+/// Узор: размер клетки, цвета, на которых читается белый текст, номер цвета клетки и рассыпается ли край целыми строками.
+type Texture = ((f32, f32), &'static [u32], fn(f32, f32) -> usize, bool);
+
+/// Те же, что TEXTURES в client.js: рисунок файла у обеих сторон одинаковый.
+const TEXTURES: [Texture; 5] = [
+    ((4.0, 4.0), &[0x24439f, 0x3159c9, 0x3f68dc], |_, y| if y % 2.0 == 1.0 { 0 } else { 1 + usize::from(noise(9.0, y) > 0.5) }, true),
+    ((8.0, 8.0), &[0x8a3411, 0xbf4a17], |x, y| ((x + y) % 2.0) as usize, false),
+    ((4.0, 4.0), &[0x33560f, 0x436e17, 0x4d7c1c], |x, y| (noise(x, y) * 3.0) as usize, false),
+    ((3.0, 2.0), &[0x6f2350, 0x8f3269, 0xb04583], |_, y| (noise(3.0, y) * 3.0) as usize, true),
+    ((2.0, 2.0), &[0x523d9f, 0x6049b6, 0x6f57c8], |x, y| (noise(x, y) * 3.0) as usize, false),
 ];
 
 fn noise(x: f32, y: f32) -> f32 { ((x as f64 * 127.1 + y as f64 * 311.7).sin() * 43758.5453).rem_euclid(1.0) as f32 }
 
+/// Отменённое, отклонённое и сорвавшееся — серое и бледное, как на странице.
+fn is_gray(t: &TransferView) -> bool { t.status.ended() && t.status != Status::Done }
+
+/// Яркость цвета, как у grayscale(1) в CSS.
+fn gray([r, g, b]: [u8; 3]) -> u8 { (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8 }
+
 fn texture(ui: &mut Ui<'_>, t: &TransferView, width: impl Into<Sizing>, height: f32, shown: f32) {
-    const CELL: f32 = 4.0;
-    let (colors, tone) = TEXTURES[t.id.bytes().map(usize::from).sum::<usize>() % TEXTURES.len()];
+    let ((w, h), colors, tone, by_row) = TEXTURES[t.id.bytes().map(usize::from).sum::<usize>() % TEXTURES.len()];
     ui.canvas(width, height).pointer_events_none().paint(|p| {
-        let columns = (p.size().0 / CELL).ceil();
+        let columns = (p.size().0 / w).ceil();
         let edge = (columns * 0.12).max(4.0); // ширина края, который рассыпается
         let front = shown * (columns + edge);
-        for y in 0..(height / CELL).ceil() as usize {
+        for y in 0..(height / h).ceil() as usize {
             for x in 0..columns.min(front) as usize {
                 let (cx, cy) = (x as f32, y as f32);
-                if (front - cx) / edge <= noise(cx, cy) { continue }
-                let color = colors[(tone(cx, cy) * colors.len() as f32) as usize % colors.len()];
-                p.rect(Rect::new(cx * CELL, cy * CELL, CELL, CELL), Color::hex(color));
+                if (front - cx) / edge <= noise(if by_row { 1.0 } else { cx }, cy) { continue }
+                let color = colors[tone(cx, cy) % colors.len()];
+                let [_, r, g, b] = color.to_be_bytes();
+                let color = if is_gray(t) { u32::from(gray([r, g, b])) * 0x010101 } else { color };
+                p.rect(Rect::new(cx * w, cy * h, w, h), Color::hex(color));
             }
         }
     });

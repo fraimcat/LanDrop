@@ -341,7 +341,6 @@ const TEXTURES = [
   { cell: [3, 2], colors: ['#6f2350', '#8f3269', '#b04583'], tone: (x, y) => Math.floor(noise(3, y) * 3), byRow: true },
   { cell: [2, 2], colors: ['#523d9f', '#6049b6', '#6f57c8'], tone: (x, y) => Math.floor(noise(x, y) * 3) },
 ];
-let rowsCreated = 0;
 const moving = new Set();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -437,7 +436,8 @@ function createRow(id) {
   const row = $('transfer-template').content.firstElementChild.cloneNode(true);
   row.querySelector('.accept').addEventListener('click', () => accept(id));
   row.querySelector('.cancel').addEventListener('click', () => { queue.delete(id); cancel(id); });
-  row.texture = TEXTURES[rowsCreated++ % TEXTURES.length];
+  // По id, как в окне приложения: у обеих сторон файл одного цвета.
+  row.texture = TEXTURES[[...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % TEXTURES.length];
   rows.set(id, row);
   return row;
 }
