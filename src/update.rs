@@ -88,7 +88,7 @@ impl Update {
         let State::Ready(folder, new) = &*state else { return false };
         let done = target().ok_or_else(|| "программа пропала".into()).and_then(|target| {
             let old = if cfg!(windows) { old(&target) } else { folder.path().join("old") };
-            swap(&target, new, &old)
+            replace(&target, new, &old, std::env::home_dir())
         });
         if let Err(e) = &done { eprintln!("Не удалось обновить: {e}") }
         *state = if done.is_ok() { State::Restarting } else { State::Failed };
@@ -159,7 +159,6 @@ fn load(release: &str, path: &Path, mut progress: impl FnMut(u64)) -> Result<()>
     if actual.eq_ignore_ascii_case(expected) { Ok(()) } else { Err("контрольная сумма не совпала".into()) }
 }
 
-#[cfg(unix)]
 fn run(command: &mut Command) -> Result<()> {
     let output = command.output()?;
     if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).into_owned().into()) }
@@ -193,6 +192,13 @@ fn unpack(file: &Path, folder: &Path) -> Result<PathBuf> {
     run(Command::new("tar").arg("-xzf").arg(file).arg("-C").arg(folder))?;
     let new = folder.join("LanDrop/landrop");
     if new.is_file() { Ok(new) } else { Err("в архиве нет программы".into()) }
+}
+
+/// Если LanDrop поставлен через linux/install.sh, новую версию ставит он же: вместе с программой меняются иконка и меню.
+fn replace(target: &Path, new: &Path, old: &Path, home: Option<PathBuf>) -> Result<()> {
+    let (installer, place) = (new.with_file_name("install.sh"), home.and_then(|home| home.join(".local/bin/landrop").canonicalize().ok()));
+    if installer.is_file() && place.is_some() && place == target.canonicalize().ok() { return run(Command::new("sh").arg(installer)) }
+    swap(target, new, old)
 }
 
 /// Запущенную программу нельзя перезаписать, но можно переименовать. Не вышло — прежняя возвращается на место.
@@ -247,6 +253,21 @@ mod tests {
         load(&release("SUM  other\n"), &path, |_| {}).expect_err("суммы нет");
         load(&release(concat!("00  other\n", "1310ca2c8932dbd118668bd97442558a3e1f546b5e15c69699dfbd6024f548d8", "  LanDrop.bin\n")), &path, |percent| last = percent).unwrap();
         assert_eq!((last, fs::read(&path).unwrap().as_slice()), (100, &b"program"[..]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn installed_program_is_updated_by_its_installer() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = |name: &str| folder.path().join(name);
+        let target = path(".local/bin/landrop");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        for (file, text) in [(&target, "1"), (&path("landrop"), "2"), (&path("install.sh"), "touch \"$(dirname \"$0\")/ran\"")] { fs::write(file, text).unwrap() }
+        replace(&target, &path("landrop"), &path("old"), Some(folder.path().into())).unwrap();
+        assert!(path("ran").exists() && !path("old").exists());
+        // Запущен не установленный LanDrop, а просто из папки: меняется только он.
+        replace(&target, &path("landrop"), &path("old"), Some(path("другой"))).unwrap();
+        assert_eq!((fs::read(&target).unwrap(), fs::read(path("old")).unwrap()), (b"2".to_vec(), b"1".to_vec()));
     }
 
     #[test]

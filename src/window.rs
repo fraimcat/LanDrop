@@ -17,8 +17,10 @@ use crate::update::{self, State, Update};
 const PANEL: f32 = 312.0;
 const MARGIN: f32 = 20.0;
 const QR: f32 = 248.0;
-/// QR-код, в который сворачивается панель подключения.
-const SMALL_QR: f32 = 52.0;
+/// QR-код, в который сворачивается панель подключения, и полоска с PIN-кодом под ним.
+const SMALL_QR: f32 = 76.0;
+const SMALL_PIN: f32 = 26.0;
+const PIN_GAP: f32 = 6.0;
 const LIME: Color = Color::hex(0xc9f26b);
 const INK: Color = Color::hex(0x1b2705);
 const WHITE: Color = Color::hex(0xffffff);
@@ -130,7 +132,7 @@ impl Screen {
         ui.stack().fill().children(|ui| {
             ui.row().fill().p(MARGIN).pr(4.0 + (PANEL + MARGIN) * (1.0 - k)).children(|ui| {
                 // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки, снизу — чтобы конец списка выходил из-под QR-кода.
-                ui.scroll().w_fill().h_fill().pr(16).pb((SMALL_QR + 16.0) * k).gap(24).children(|ui| {
+                ui.scroll().w_fill().h_fill().pr(16).pb((SMALL_QR + PIN_GAP + SMALL_PIN + 16.0) * k).gap(24).children(|ui| {
                     self.send(ui, &view);
                     self.feed(ui, &view);
                 });
@@ -321,13 +323,17 @@ impl Screen {
         let mix = |from: f32, to: f32| ((from + (to - from) * k) * scale).round() / scale;
         let height = ui.window_size().1 - 2.0 * MARGIN;
         let link = self.urls.first().map(|url| format!("{url}/#t={}", self.host.app.token()));
-        ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(mix(PANEL, SMALL_QR)).h(mix(height, SMALL_QR)).rounded(mix(24.0, 12.0)).overflow_hidden().bg_surface().children(|ui| {
-            if k < 1.0 { self.details(ui, height, k, link.as_deref()) }
+        let lift = mix(0.0, SMALL_PIN + PIN_GAP); // место под полоску с PIN-кодом
+        if k > 0.6 && link.is_some() {
+            ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(SMALL_QR).opacity((k - 0.6) * 2.5).children(|ui| pin(ui, &self.host.app.pin, SMALL_PIN, 4.0, 9.0, 15.0, 0.5));
+        }
+        ui.stack().absolute().bottom(MARGIN + lift).right(MARGIN).w(mix(PANEL, SMALL_QR)).h(mix(height, SMALL_QR)).rounded(mix(24.0, 12.0)).overflow_hidden().bg_surface().children(|ui| {
+            if k < 1.0 { self.details(ui, height, k, lift, link.as_deref()) }
             if let Some(link) = link.filter(|_| k > 0.0) {
                 ui.stack().absolute().bottom(mix(self.qr_bottom, 0.0)).right(mix((PANEL - QR) / 2.0, 0.0)).children(|ui| {
                     let code = qr(ui, &link, k, true);
                     if code.hovered() { ui.set_cursor(CursorIcon::Pointer) }
-                    if self.collapsed { ui.tooltip(&code, "Показать QR-код, адрес и PIN") }
+                    if self.collapsed { ui.tooltip(&code, "Показать большой QR-код и адрес") }
                     if code.clicked() || ui.key_pressed_on(&code, Key::Enter) || ui.key_pressed_on(&code, Key::Space) { self.collapse(!self.collapsed) }
                 });
             }
@@ -335,9 +341,9 @@ impl Screen {
     }
 
     /// Развёрнутая панель. Стоит на месте, пока рамка вокруг неё сжимается, и быстро гаснет.
-    fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, link: Option<&str>) {
+    fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, lift: f32, link: Option<&str>) {
         let app = self.host.app.clone();
-        ui.stack().absolute().bottom(0).right(0).w(PANEL).h(height).opacity((1.0 - k * 2.5).max(0.0)).children(|ui| {
+        ui.stack().absolute().bottom(-lift).right(0).w(PANEL).h(height).opacity((1.0 - k * 2.5).max(0.0)).children(|ui| {
             ui.column().fill().p(20).gap(14).items_center().justify_center().children(|ui| {
                 if let Some(link) = link {
                     ui.text("Отсканируйте телефоном").font_semibold();
@@ -351,7 +357,7 @@ impl Screen {
                 } else {
                     ui.text("Локальная сеть не найдена. Подключитесь к Wi-Fi или кабелю и откройте LanDrop заново.").w_fill().text_align(Align::Center);
                 }
-                pin(ui, &app.pin);
+                pin(ui, &app.pin, 72.0, 6.0, 18.0, 38.0, 7.0);
                 ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
                 if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
             });
@@ -553,7 +559,7 @@ fn qr(ui: &mut Ui<'_>, url: &str, k: f32, button: bool) -> Response {
     let edge = |i: usize| round((size - cell * modules as f32) / 2.0 + i as f32 * cell);
     let radius = mix(22.0, 12.0);
     let canvas = ui.canvas(size, size).rounded(radius);
-    let canvas = if button { canvas.keys(&[Key::Enter, Key::Space]).aria_role(Role::Button).aria_label("Показать QR-код, адрес и PIN") } else { canvas.aria_label("QR-код для входа") };
+    let canvas = if button { canvas.keys(&[Key::Enter, Key::Space]).aria_role(Role::Button).aria_label("Показать большой QR-код и адрес") } else { canvas.aria_label("QR-код для входа") };
     canvas.paint(|p| {
         p.rounded(Rect::new(0.0, 0.0, size, size), radius, WHITE);
         for (i, module) in code.to_colors().into_iter().enumerate() {
@@ -565,20 +571,18 @@ fn qr(ui: &mut Ui<'_>, url: &str, k: f32, button: bool) -> Response {
     })
 }
 
-fn pin(ui: &mut Ui<'_>, pin: &str) {
-    const HEIGHT: f32 = 72.0;
-    const CELL: f32 = 6.0;
-    ui.stack().w_fill().h(HEIGHT).rounded(18).overflow_hidden().children(|ui| {
-        ui.canvas(Sizing::FILL, HEIGHT).pointer_events_none().paint(|p| {
-            for y in 0..(HEIGHT / CELL) as usize {
-                for x in 0..(p.size().0 / CELL).ceil() as usize {
+fn pin(ui: &mut Ui<'_>, pin: &str, height: f32, cell: f32, radius: f32, text: f32, spacing: f32) {
+    ui.stack().w_fill().h(height).rounded(radius).overflow_hidden().children(|ui| {
+        ui.canvas(Sizing::FILL, height).pointer_events_none().paint(|p| {
+            for y in 0..(height / cell) as usize {
+                for x in 0..(p.size().0 / cell).ceil() as usize {
                     let color = [0xb5dd57, 0xc9f26b, 0xd6f98a][(noise(x as f32, y as f32) * 3.0) as usize % 3];
-                    p.rect(Rect::new(x as f32 * CELL, y as f32 * CELL, CELL, CELL), Color::hex(color));
+                    p.rect(Rect::new(x as f32 * cell, y as f32 * cell, cell, cell), Color::hex(color));
                 }
             }
         });
         ui.row().fill().items_center().justify_center().children(|ui| {
-            ui.text(pin).text_size(38).font_bold().tabular_nums(true).letter_spacing(7).text_color(INK).selectable();
+            ui.text(pin).text_size(text).font_bold().tabular_nums(true).letter_spacing(spacing).text_color(INK).selectable();
         });
     });
 }
