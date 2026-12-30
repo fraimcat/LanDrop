@@ -12,6 +12,7 @@ use crate::host::{self, Host};
 use crate::notify;
 use crate::open as opened;
 use crate::server::{Fail, MAX_TEXT, Status, TransferView, View};
+use crate::update::{self, State, Update};
 
 const PANEL: f32 = 312.0;
 const MARGIN: f32 = 20.0;
@@ -39,6 +40,8 @@ impl cpui::App for Window {
         }
         if let Ok(screen) = &mut self.server {
             screen.notify();
+            // Скачанное обновление ждёт конца передач: перезапуск их оборвал бы.
+            if !screen.host.app.busy() && screen.update.install() { return app.quit() }
             let files = opened::take();
             if !files.is_empty() {
                 screen.staged.extend(files);
@@ -59,6 +62,7 @@ impl cpui::App for Window {
 
 pub struct Screen {
     host: Arc<Host>,
+    update: Arc<Update>,
     urls: Vec<String>,
     name: String,
     text: String,
@@ -84,11 +88,11 @@ pub struct Screen {
 }
 
 impl Screen {
-    pub fn new(host: Arc<Host>, urls: Vec<String>) -> Screen {
+    pub fn new(host: Arc<Host>, urls: Vec<String>, update: Arc<Update>) -> Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved_collapsed();
-        Screen { host, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -145,9 +149,10 @@ impl Screen {
     fn send(&mut self, ui: &mut Ui<'_>, view: &View) {
         ui.row().w_fill().gap(10).items_center().children(|ui| {
             ui.title("LanDrop");
+            self.update(ui);
             ui.spacer();
             ui.text("Вы").muted();
-            let name = ui.text_input(&mut self.name).w(176).max_length(40).aria_label("Имя этого устройства").response();
+            let name = ui.text_input(&mut self.name).w(if matches!(*self.update.state.lock().unwrap(), State::Nothing) { 176 } else { 148 }).max_length(40).aria_label("Имя этого устройства").response();
             if name.submitted() || name.lost_focus() {
                 self.host.rename(&self.name);
                 self.name = self.host.app.view(self.host.device).me.name;
@@ -201,6 +206,19 @@ impl Screen {
                 ui.text(&self.error).w_fill().text_color(danger);
             }
         });
+    }
+
+    /// Кнопка в шапке. Пока новой версии нет, её не видно.
+    fn update(&self, ui: &mut Ui<'_>) {
+        let (label, action): (_, Option<fn(&Arc<Update>)>) = match &*self.update.state.lock().unwrap() {
+            State::Nothing => return,
+            State::Found(_) => ("Обновить приложение".into(), Some(Update::download)),
+            State::Loading(percent) => (format!("Скачиваем: {percent}%"), None),
+            State::Ready(..) => ("Ждём конца передач".into(), None),
+            State::Restarting => ("Перезапускаем…".into(), None),
+            State::Failed => ("Скачать с сайта".into(), Some(|_| { let _ = open::that_detached(update::page()); })),
+        };
+        if ui.button(label).small().when(action.is_some(), |b| b.primary()).disabled(action.is_none()).clicked() && let Some(action) = action { action(&self.update) }
     }
 
     fn feed(&self, ui: &mut Ui<'_>, view: &View) {

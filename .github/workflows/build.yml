@@ -63,6 +63,8 @@ jobs:
         with:
           path: files
           merge-multiple: true
+      # С этим списком LanDrop сверяет скачанное обновление.
+      - run: cd files && sha256sum LanDrop-* > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "LanDrop $GITHUB_REF_NAME" --generate-notes --verify-tag
         env:
           GH_TOKEN: ${{ github.token }}

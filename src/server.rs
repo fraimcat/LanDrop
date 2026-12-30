@@ -617,6 +617,9 @@ impl App {
     pub fn preview(&self, id: &str) -> Option<Bytes> { self.lock().transfers.iter().find(|t| t.id == id)?.preview.clone() }
 
     /// Убирает законченное из списка одного устройства, у второго оно остаётся.
+    /// Идёт или ждёт ответа хоть одна передача, в том числе между чужими устройствами.
+    pub fn busy(&self) -> bool { self.lock().transfers.iter().any(|t| !t.status.ended()) }
+
     pub fn hide(&self, id: &str, device: usize) {
         let mut state = self.lock();
         let Some(t) = state.transfers.iter_mut().find(|t| t.id == id && t.status.ended()) else { return };

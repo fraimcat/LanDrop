@@ -8,6 +8,7 @@ mod preview;
 mod server;
 #[cfg(test)]
 mod tests;
+mod update;
 mod window;
 mod zip;
 
@@ -20,6 +21,7 @@ use qrcode::{QrCode, render::unicode::Dense1x2};
 use host::Host;
 use server::{App, Options};
 use tokio::sync::watch;
+use update::Update;
 use window::Screen;
 
 /// Адреса этого компьютера: (имя адаптера, IPv4).
@@ -70,18 +72,24 @@ fn main() {
         if listener.is_err() && !files.is_empty() && open::hand_over(&files) { return }
         open::add(files);
         let (waker, wake) = watch::channel(None::<cpui::Waker>);
+        let target = update::target();
+        let update = Update::check({
+            let wake = wake.clone();
+            move || if let Some(waker) = &*wake.borrow() { waker.wake() }
+        });
         let server = listener.map(|listener| {
             let app = App::new(options, |_| {});
             runtime.spawn(app.clone().serve(listener));
             let host = Host::new(app, dirs::download_dir().unwrap_or_else(std::env::temp_dir), runtime.handle().clone());
             runtime.spawn(host.clone().run(move || if let Some(waker) = &*wake.borrow() { waker.wake() }));
-            Screen::new(host, urls)
+            Screen::new(host, urls, update.clone())
         });
         if let Err(e) = window::run(server, waker) {
             eprintln!("Не удалось открыть окно: {e}\nБез окна: landrop --console");
             std::process::exit(1);
         }
         runtime.shutdown_timeout(Duration::from_secs(1)); // недокачанные файлы удаляются
+        update.restart(target);
         return;
     }
 
