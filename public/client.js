@@ -159,16 +159,23 @@ $('folder').addEventListener('change', () => {
   sendFiles([{ name, files: files.map(({ path, file }) => ({ path: path.slice(name.length + 1), file })) }]);
 });
 
-$('text-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
+async function sendText(text) {
   showError();
   try {
-    await api('/api/text', post({ to: selected, text: $('text').value }));
-    $('text').value = '';
-    growText();
+    if (!state.devices.some((d) => d.id === selected)) throw new Error('Сначала выберите устройство');
+    await api('/api/text', post({ to: selected, text }));
+    return true;
   } catch (err) {
     showError(err);
+    return false;
   }
+}
+
+$('text-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!await sendText($('text').value)) return;
+  $('text').value = '';
+  growText();
 });
 
 function growText() {
@@ -200,12 +207,17 @@ addEventListener('dragover', (event) => {
   document.body.classList.add('dragging');
 });
 addEventListener('dragleave', (event) => { if (!event.relatedTarget) document.body.classList.remove('dragging'); });
-addEventListener('drop', async (event) => {
+addEventListener('drop', (event) => {
   if (!hasFiles(event)) return;
   event.preventDefault();
   document.body.classList.remove('dragging');
-  // Всё нужно взять сразу: после первого ожидания браузер очищает перетащенное.
-  const dropped = [...event.dataTransfer.items].filter((item) => item.kind === 'file')
+  sendItems(event.dataTransfer);
+});
+
+// data: то, что перетащили или вставили.
+async function sendItems(data) {
+  // Всё нужно взять сразу: после первого ожидания браузер это очищает.
+  const dropped = [...data.items].filter((item) => item.kind === 'file')
     .map((item) => ({ entry: item.webkitGetAsEntry(), file: item.getAsFile() }));
   try {
     const items = await Promise.all(dropped.map(async ({ entry, file }) => (entry?.isDirectory ? { name: entry.name, files: await readFolder(entry) } : file)));
@@ -215,6 +227,23 @@ addEventListener('drop', async (event) => {
   } catch {
     showError(new Error('Не удалось прочитать папку'));
   }
+}
+
+let lastPaste = -Infinity;
+addEventListener('paste', (event) => {
+  if ($('app').hidden || event.target === $('name')) return;
+  const { files, items } = event.clipboardData;
+  const text = event.clipboardData.getData('text/plain');
+  // Вместе с текстом Office и браузеры кладут его картинку: тогда нужен текст.
+  const isText = text.trim() && [...files].every((file) => file.name === 'image.png');
+  if (isText && event.target === $('text')) return;
+  if (!isText && !files.length) return;
+  event.preventDefault();
+  const again = event.timeStamp - lastPaste < 700; // пока клавиши держат, событие повторяется
+  lastPaste = event.timeStamp;
+  if (again) return;
+  if (isText) sendText(text);
+  else sendItems({ items });
 });
 
 // --- Получение ---

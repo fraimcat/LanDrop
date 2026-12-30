@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use cpui::{Align, AppControl, Attention, Bitmap, Color, FileDialog, IconName, Options, Place, Rect, Sizing, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Attention, Bitmap, Color, FileDialog, IconName, Options, Place, Rect, Shortcut, Sizing, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
@@ -52,12 +53,16 @@ pub struct Screen {
     /// Окно на переднем плане.
     focused: bool,
     unnoticed: bool,
+    /// Когда последний раз нажимали «Вставить».
+    pasted: Option<Instant>,
+    /// Картинки, вставленные из буфера; папка удаляется вместе с окном.
+    pictures: Option<tempfile::TempDir>,
 }
 
 impl Screen {
     pub fn new(host: Arc<Host>, urls: Vec<String>) -> Screen {
         let name = host.app.view(host.device).me.name;
-        Screen { host, urls, name, text: String::new(), selected: None, error: String::new(), seen: HashSet::new(), focused: true, unnoticed: false }
+        Screen { host, urls, name, text: String::new(), selected: None, error: String::new(), seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -131,27 +136,21 @@ impl Screen {
                 if ui.button("Папку").large().disabled(!ready).clicked() { ui.show_file_dialog("folder", FileDialog::open_folder()) }
             });
             let hovering = ui.files_hovering();
-            ui.text(if hovering { "Отпустите, чтобы отправить" } else { "Или перетащите их в окно" }).text_sm().muted();
+            ui.text(if hovering { "Отпустите, чтобы отправить" } else { if cfg!(target_os = "macos") { "Или перетащите их в окно или вставьте: ⌘V" } else { "Или перетащите их в окно или вставьте: Ctrl+V" } }).text_sm().muted();
             let mut paths: Vec<PathBuf> = ui.dropped_files().to_vec();
             for dialog in ["files", "folder"] { paths.extend_from_slice(ui.file_dialog_result(dialog).unwrap_or_default()) }
-            if !paths.is_empty() {
-                let sent = match &self.selected {
-                    Some(to) if ready => self.host.send(to, &paths),
-                    _ => Err("Сначала выберите устройство".into()),
-                };
-                self.error = sent.err().unwrap_or_default();
-            }
+            if !paths.is_empty() { self.send_files(ready, &paths) }
             ui.row().w_fill().gap(8).children(|ui| {
                 // Высота с запасом: по своим расчётам библиотека показывает полосу прокрутки и у пустого поля.
-                ui.textarea(&mut self.text).multiline(2).h(56).w_fill().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка");
+                let before = self.text.clone();
+                let field = ui.textarea(&mut self.text).multiline(2).h(56).w_fill().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка").response();
+                if field.pasted() || ui.shortcut_pressed(Shortcut::command('v')) { self.paste(ui, ready, field.pasted().then_some(before)) }
                 let tall = Theme { control_height: 56.0, ..ui.theme() };
                 let send = ui.with_theme(tall, |ui| ui.button("Отправить").disabled(!ready || self.text.trim().is_empty()).clicked());
-                if let (true, Some(to)) = (send, &self.selected) {
-                    match self.host.app.send_text(self.host.device, to, &self.text) {
-                        Ok(()) => { self.text.clear(); self.error.clear() }
-                        Err(Fail::Http(_, message)) => self.error = message,
-                        Err(Fail::Abort) => {}
-                    }
+                if send {
+                    let text = self.text.clone();
+                    self.send_text(ready, &text);
+                    if self.error.is_empty() { self.text.clear() }
                 }
             });
             if !self.error.is_empty() {
@@ -243,6 +242,52 @@ impl Screen {
             ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
             if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
         });
+    }
+
+    fn send_files(&mut self, ready: bool, paths: &[PathBuf]) {
+        let sent = match &self.selected {
+            Some(to) if ready => self.host.send(to, paths),
+            _ => Err("Сначала выберите устройство".into()),
+        };
+        self.error = sent.err().unwrap_or_default();
+    }
+
+    fn send_text(&mut self, ready: bool, text: &str) {
+        self.error = match &self.selected {
+            Some(to) if ready => match self.host.app.send_text(self.host.device, to, text) {
+                Err(Fail::Http(_, message)) => message,
+                _ => String::new(),
+            },
+            _ => "Сначала выберите устройство".into(),
+        };
+    }
+
+    /// Отправляет то, что лежит в буфере обмена: файлы, текст или картинку.
+    /// `before`: курсор стоит в поле, и это его прежний текст. Тогда текст уже вставился туда и не отправляется.
+    fn paste(&mut self, ui: &Ui<'_>, ready: bool, before: Option<String>) {
+        // Пока клавиши держат, нажатие повторяется.
+        let again = self.pasted.replace(Instant::now()).is_some_and(|last| last.elapsed() < Duration::from_millis(700));
+        let files = arboard::Clipboard::new().and_then(|mut board| board.get().file_list()).unwrap_or_default();
+        if !files.is_empty() {
+            // Вместе с файлами в буфере лежат их имена текстом.
+            if let Some(before) = before { self.text = before }
+            if !again { self.send_files(ready, &files) }
+        } else if let Some(text) = ui.clipboard_text().filter(|text| !text.trim().is_empty()) {
+            if before.is_none() && !again { self.send_text(ready, &text) }
+        } else if !again && let Some(image) = ui.clipboard_image() {
+            match self.picture(image.png()) {
+                Ok(path) => self.send_files(ready, &[path]),
+                Err(_) => self.error = "Не удалось сохранить картинку из буфера".into(),
+            }
+        }
+    }
+
+    fn picture(&mut self, png: &[u8]) -> std::io::Result<PathBuf> {
+        if self.pictures.is_none() { self.pictures = Some(tempfile::tempdir()?) }
+        let folder = self.pictures.as_ref().expect("только что создана").path();
+        let path = (1..).map(|n| folder.join(format!("Картинка {n}.png"))).find(|path| !path.exists()).expect("номера не кончаются");
+        std::fs::write(&path, png)?;
+        Ok(path)
     }
 
     fn message(&self, ui: &mut Ui<'_>, t: &TransferView, text: &str) {
