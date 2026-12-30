@@ -78,6 +78,7 @@ pub struct Screen {
     collapsed: bool,
     /// Узор передачи движется. Иначе вместо него ровная заливка.
     animated: bool,
+    opened: Instant,
     /// Где в развёрнутой панели стоит QR-код: отсюда он улетает в угол и сюда возвращается.
     qr_bottom: f32,
     /// Входящие, о которых уже известно.
@@ -96,7 +97,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, animated: !host::saved("still"), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -118,8 +119,37 @@ impl Screen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.focused = ui.window_focused();
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
+        let searching = self.host.app.searching();
+        let ready = ui.animate("ready", if searching { 0.0 } else { 1.0 });
         // Начатую передачу сообщение не закрывает.
-        if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { return elsewhere(ui, &url) }
+        if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { elsewhere(ui, &url) } else if !searching { self.main(ui) }
+        if ready < 1.0 { self.splash(ui, 1.0 - ready) }
+    }
+
+    /// Пока не известно, открыт ли LanDrop на другом компьютере: иначе обычное окно мелькнуло бы перед сообщением об этом.
+    fn splash(&self, ui: &mut Ui<'_>, opacity: f32) {
+        const COLUMNS: f32 = 40.0;
+        const WAVE: f32 = 16.0;
+        let background = ui.theme().background;
+        if self.animated { ui.request_repaint() }
+        let head = (self.opened.elapsed().as_secs_f32() * 1.6 % 1.4) * COLUMNS;
+        ui.overlay(Place::Fill).center().bg(background).opacity(opacity).children(|ui| ui.column().gap(16).items_center().children(|ui| {
+            ui.title("LanDrop");
+            if !self.animated { return }
+            ui.stack().w(COLUMNS * 4.0).h(12).rounded(6).overflow_hidden().bg_surface().children(|ui| {
+                ui.canvas(COLUMNS * 4.0, 12).pointer_events_none().paint(|p| for y in 0..3 {
+                    for x in 0..COLUMNS as usize {
+                        let (x, y) = (x as f32, y as f32);
+                        let behind = head - x;
+                        if !(0.0..=WAVE).contains(&behind) || 1.0 - (behind / WAVE * 2.0 - 1.0).abs() < noise(x, y) * 0.8 { continue }
+                        p.rect(Rect::new(x * 4.0, y * 4.0, 4.0, 4.0), lime(x, y));
+                    }
+                });
+            });
+        }));
+    }
+
+    fn main(&mut self, ui: &mut Ui<'_>) {
         let view = self.host.app.view(self.host.device);
         self.previews.retain(|(id, _), _| view.transfers.iter().any(|t| t.id == *id));
         for t in view.transfers.iter().filter(|t| t.preview) {
@@ -540,6 +570,8 @@ const TEXTURES: [Texture; 5] = [
 
 fn noise(x: f32, y: f32) -> f32 { ((x as f64 * 127.1 + y as f64 * 311.7).sin() * 43758.5453).rem_euclid(1.0) as f32 }
 
+fn lime(x: f32, y: f32) -> Color { Color::hex([0xb5dd57, 0xc9f26b, 0xd6f98a][(noise(x, y) * 3.0) as usize % 3]) }
+
 /// Отменённое, отклонённое и сорвавшееся — серое и бледное, как на странице.
 fn is_gray(t: &TransferView) -> bool { t.status.ended() && t.status != Status::Done }
 
@@ -598,8 +630,7 @@ fn pin(ui: &mut Ui<'_>, pin: &str, height: f32, cell: f32, radius: f32, text: f3
         ui.canvas(Sizing::FILL, height).pointer_events_none().paint(|p| {
             for y in 0..(height / cell).ceil() as usize {
                 for x in 0..(p.size().0 / cell).ceil() as usize {
-                    let color = [0xb5dd57, 0xc9f26b, 0xd6f98a][(noise(x as f32, y as f32) * 3.0) as usize % 3];
-                    p.rect(Rect::new(x as f32 * cell, y as f32 * cell, cell, cell), Color::hex(color));
+                    p.rect(Rect::new(x as f32 * cell, y as f32 * cell, cell, cell), lime(x as f32, y as f32));
                 }
             }
         });

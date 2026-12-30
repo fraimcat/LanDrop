@@ -3,6 +3,7 @@ use std::convert::Infallible;
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -176,6 +177,8 @@ pub struct App {
     address: Mutex<Option<String>>,
     /// Адрес LanDrop на другом компьютере, если постоянный адрес держит он.
     other: Mutex<Option<String>>,
+    /// Ещё не известно, открыт ли LanDrop на другом компьютере.
+    searching: AtomicBool,
     /// Меняется при каждом изменении. Вкладки забирают состояние целиком, поэтому после обрыва догонять нечего.
     version: watch::Sender<u64>,
 }
@@ -352,6 +355,7 @@ impl App {
             }),
             address: Mutex::default(),
             other: Mutex::default(),
+            searching: AtomicBool::new(true),
             version: watch::Sender::new(0),
         })
     }
@@ -360,9 +364,12 @@ impl App {
 
     pub fn other(&self) -> Option<String> { self.other.lock().unwrap().clone() }
 
+    pub fn searching(&self) -> bool { self.searching.load(Ordering::Relaxed) }
+
     pub fn set_address(&self, ours: Option<String>, other: Option<String>) {
         *self.address.lock().unwrap() = ours;
         *self.other.lock().unwrap() = other;
+        self.searching.store(false, Ordering::Relaxed);
         self.version.send_modify(|v| *v += 1);
     }
 

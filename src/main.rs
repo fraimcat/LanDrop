@@ -42,11 +42,13 @@ fn addresses() -> Vec<(String, IpAddr)> {
 
 /// Без постоянного имени LanDrop работает как раньше, по адресу с цифрами.
 fn announce(app: &Arc<App>, port: u16) -> Option<name::Name> {
-    let app = app.clone();
-    name::announce(port, move |ours, other| {
+    let found = app.clone();
+    let name = name::announce(port, move |ours, other| {
         if let Some(url) = &other { println!("LanDrop уже открыт на другом компьютере: {url}") }
-        app.set_address(ours, other);
-    }).inspect_err(|e| eprintln!("Имя landrop.local недоступно: {e}")).ok()
+        found.set_address(ours, other);
+    }).inspect_err(|e| eprintln!("Имя landrop.local недоступно: {e}")).ok();
+    if name.is_none() { app.set_address(None, None) }
+    name
 }
 
 fn main() {
@@ -93,6 +95,7 @@ fn main() {
             let app = App::new(options, |_| {});
             runtime.spawn(app.clone().serve(listener));
             name = announce(&app, port);
+            if urls.is_empty() { app.set_address(None, None) } // без сети искать негде
             let host = Host::new(app, dirs::download_dir().unwrap_or_else(std::env::temp_dir), runtime.handle().clone());
             runtime.spawn(host.clone().run(move || if let Some(waker) = &*wake.borrow() { waker.wake() }));
             Screen::new(host, urls, update.clone())

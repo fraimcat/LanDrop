@@ -15,7 +15,7 @@ pub struct Name(ServiceDaemon);
 
 enum Event { Found(ServiceEvent), Own(DaemonEvent) }
 
-/// changed получает наш адрес, когда имя занято нами, и адрес другого LanDrop, когда оно занято им.
+/// changed получает наш адрес, когда имя занято нами, и адрес другого LanDrop, когда оно занято им. Первый вызов значит, что поиск закончен.
 pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Send + 'static) -> mdns_sd::Result<Name> {
     let name = Name(ServiceDaemon::new()?);
     let daemon = name.0.clone();
@@ -32,12 +32,15 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
     thread::spawn(move || {
         let mut other: Option<(String, String)> = None; // запись другого LanDrop и его адрес
         let mut ours = false;
-        let mut pause = Duration::from_secs(1); // столько ищем другой, прежде чем занять имя
+        let mut pause = Duration::from_millis(1200); // столько ищем другой, прежде чем занять имя: потерянный запрос повторяется через секунду
         loop {
             let event = if ours || other.is_some() { events.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { events.recv_timeout(pause) };
             match event {
                 Err(RecvTimeoutError::Disconnected) => return,
-                Err(RecvTimeoutError::Timeout) => ours = daemon.register(service.clone()).is_ok(),
+                Err(RecvTimeoutError::Timeout) => {
+                    ours = daemon.register(service.clone()).is_ok();
+                    changed(None, None); // других нет, а своё имя появится чуть позже
+                }
                 Ok(Event::Found(ServiceEvent::ServiceResolved(s))) if s.host.eq_ignore_ascii_case(HOST) && !s.fullname.eq_ignore_ascii_case(&me) => {
                     // По IP, а не по имени: на части компьютеров имена .local не открываются.
                     let Some(ip) = s.get_addresses_v4().into_iter().min_by_key(|ip| (!ip.is_private(), *ip)) else { continue };
