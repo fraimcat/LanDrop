@@ -377,8 +377,10 @@ mod tests {
         let offered: Vec<_> = app.view(b.device).transfers.into_iter().filter(|t| t.status == Status::Offered).map(|t| t.id).collect();
         assert_eq!(offered.len(), 6);
         for id in offered { b.accept(id) }
-        for _ in 0..500 { if files(&b).len() == before + 6 { break } tokio::time::sleep(Duration::from_millis(10)).await }
-        assert_eq!(files(&b).iter().filter(|name| !name.starts_with('.')).count(), before + 6);
+        // Недокачанные «.landrop-…» не в счёт: на медленном диске они есть почти всегда.
+        let ready = || { let names = files(&b); names.len() == before + 6 && names.iter().all(|name| !name.starts_with('.')) };
+        for _ in 0..500 { if ready() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+        assert!(ready(), "{:?}", files(&b));
 
         // Одна отправка двоим: каждому своя передача, оба файла целы.
         let c = Host::new(app.clone(), root.join("c"), Handle::current());

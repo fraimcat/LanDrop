@@ -1,6 +1,5 @@
-# LanDrop
-
 <p align="center"><img src="assets/icon-256.png" width="160" alt="Иконка LanDrop"></p>
+<h1 align="center">LanDrop</h1>
 
 [![Ролик о LanDrop: вход, отправка файлов, папок и ссылок, приём и отмена](docs/landrop.gif)](docs/landrop.mp4)
 

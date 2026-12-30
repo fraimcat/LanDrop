@@ -255,20 +255,20 @@ impl Screen {
 
     /// Узор — это прогресс: он заполняет карточку слева направо.
     fn running(&self, ui: &mut Ui<'_>, t: &TransferView) {
-        const HEIGHT: f32 = 156.0;
+        // Помещаются четыре строки: имя, размер, скорость и время. Не меняется, чтобы список не прыгал.
+        const HEIGHT: f32 = 112.0;
         let part = match t.status { Status::Active if t.size > 0 => t.sent as f32 / t.size as f32, Status::Active => 1.0, _ => 0.0 };
         let shown = ui.animate("progress", part);
         ui.stack().w_fill().h(HEIGHT).rounded(20).overflow_hidden().bg(TRACK).children(|ui| {
             texture(ui, t, Sizing::FILL, HEIGHT, shown);
-            ui.column().fill().p(16).text_color(WHITE).children(|ui| {
-                ui.row().w_fill().gap(12).children(|ui| {
-                    about(ui, t, "В очереди: начнётся после текущих");
+            ui.row().fill().px(16).gap(12).items_center().text_color(WHITE).children(|ui| {
+                about(ui, t, "В очереди: начнётся после текущих");
+                ui.column().gap(8).items_end().children(|ui| {
                     if t.status == Status::Active {
                         ui.text(format_args!("{}%", (part * 100.0) as u32)).text_size(28).font_bold().tabular_nums(true);
                     }
+                    if ui.button("Отменить").small().clicked() { self.host.app.cancel(&t.id, t.incoming, false) }
                 });
-                ui.spacer();
-                if ui.button("Отменить").small().clicked() { self.host.app.cancel(&t.id, t.incoming, false) }
             });
         });
     }
