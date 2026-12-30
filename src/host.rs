@@ -45,13 +45,14 @@ fn saved_name() -> String {
 }
 
 /// Свёрнута ли панель подключения: файл-отметка есть, если да.
-pub fn saved_collapsed() -> bool { config("collapsed").is_some_and(|path| path.exists()) }
+/// Настройка окна «да или нет»: да — пустой файл с её именем лежит рядом с остальными.
+pub fn saved(name: &str) -> bool { config(name).is_some_and(|path| path.exists()) }
 
-pub fn save_collapsed(collapsed: bool) {
-    let Some(path) = config("collapsed") else { return };
-    // Не сохранилось — панель просто откроется как в прошлый раз.
+pub fn save(name: &str, on: bool) {
+    let Some(path) = config(name) else { return };
+    // Не сохранилось — окно просто откроется как в прошлый раз.
     let _ = path.parent().map(fs::create_dir_all);
-    let _ = if collapsed { fs::write(path, "") } else { fs::remove_file(path) };
+    let _ = if on { fs::write(path, "") } else { fs::remove_file(path) };
 }
 
 /// Имя присылает другое устройство: оно не должно увести файл из папки или оказаться недопустимым в системе.

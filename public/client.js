@@ -376,13 +376,26 @@ const TEXTURES = [
   { cell: [2, 2], colors: ['#523d9f', '#6049b6', '#6f57c8'], tone: (x, y) => Math.floor(noise(x, y) * 3) },
 ];
 const moving = new Set();
-const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const animation = $('animation');
+animation.checked = (localStorage.getItem('animation') ?? (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'on')) === 'on';
+animation.addEventListener('change', () => {
+  localStorage.setItem('animation', animation.checked ? 'on' : 'off');
+  render();
+});
 
 function draw(canvas) {
   const { cell, colors, tone, byRow } = canvas.texture;
   const columns = Math.ceil(canvas.clientWidth / cell[0]);
   const lines = Math.ceil(canvas.clientHeight / cell[1]);
   if (!columns || !lines) return;
+  if (canvas.plain) { // без анимации — ровная заливка вместо узора
+    canvas.width = canvas.clientWidth;
+    canvas.height = 1;
+    const context = canvas.getContext('2d');
+    [context.fillStyle] = colors;
+    context.fillRect(0, 0, canvas.width * canvas.shown, 1);
+    return;
+  }
   canvas.width = columns; // присваивание заодно очищает
   canvas.height = lines;
   const context = canvas.getContext('2d');
@@ -410,7 +423,7 @@ function animate() {
 function setTexture(canvas, texture, filled, smooth = true) {
   canvas.texture = texture;
   canvas.filled = filled;
-  if (canvas.shown === undefined || !smooth || calm.matches) canvas.shown = filled;
+  if (canvas.shown === undefined || !smooth || !animation.checked) canvas.shown = filled;
   if (canvas.shown === filled) return draw(canvas);
   if (!moving.size) requestAnimationFrame(animate);
   moving.add(canvas);
@@ -538,7 +551,9 @@ function renderTransfer(t) {
   if (!undecided && row.parentNode !== $('transfers')) $('transfers').prepend(row);
   // Узор — это прогресс. У ещё не принятого и у завершённого файла он целиком заполняет маленький значок.
   const filled = undecided || !running ? 1 : t.status === 'active' && t.size ? t.sent / t.size : 0;
-  setTexture(row.querySelector('canvas'), row.texture, filled, place === row.parentNode);
+  const canvas = row.querySelector('canvas');
+  canvas.plain = row.dataset.view === 'running' && !animation.checked;
+  setTexture(canvas, row.texture, filled, place === row.parentNode);
 }
 
 function renderDevices() {
@@ -585,6 +600,7 @@ function render() {
   $('accept-all').hidden = $('offers').children.length < 2;
   $('offers-section').hidden = !$('offers').children.length;
   $('transfers-section').hidden = !$('transfers').children.length;
+  $('animation-switch').hidden = !$('transfers').querySelector('[data-view="running"]');
   $('empty').hidden = rows.size > 0;
   redraw(); // разделы могли только что показаться, а до этого у узоров не было размера
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::accesskit::Role;
-use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Sizing, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Sizing, Spring, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
@@ -76,6 +76,8 @@ pub struct Screen {
     error: String,
     /// Панель подключения свёрнута в маленький QR-код.
     collapsed: bool,
+    /// Узор передачи движется. Иначе вместо него ровная заливка.
+    animated: bool,
     /// Где в развёрнутой панели стоит QR-код: отсюда он улетает в угол и сюда возвращается.
     qr_bottom: f32,
     /// Входящие, о которых уже известно.
@@ -93,8 +95,8 @@ impl Screen {
     pub fn new(host: Arc<Host>, urls: Vec<String>, update: Arc<Update>) -> Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
-        let collapsed = !urls.is_empty() && host::saved_collapsed();
-        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        let collapsed = !urls.is_empty() && host::saved("collapsed");
+        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, animated: !host::saved("still"), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -246,9 +248,11 @@ impl Screen {
         }
         if view.transfers.iter().any(|t| !undecided(&t)) {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
                     ui.heading("Передачи");
                     ui.spacer();
+                    let running = view.transfers.iter().any(|t| !t.status.ended() && !undecided(&t));
+                    if running && ui.switch(&mut self.animated, "Анимация").changed() { host::save("still", !self.animated) }
                     let received = view.transfers.iter().any(|t| t.incoming && t.text.is_none() && t.status == Status::Done);
                     if received && ui.button("Открыть папку").small().clicked() {
                         let _ = open::that_detached(&self.host.folder);
@@ -299,9 +303,13 @@ impl Screen {
         // Помещаются четыре строки: имя, размер, скорость и время. Не меняется, чтобы список не прыгал.
         const HEIGHT: f32 = 112.0;
         let part = match t.status { Status::Active if t.size > 0 => t.sent as f32 / t.size as f32, Status::Active => 1.0, _ => 0.0 };
-        let shown = ui.animate("progress", part);
+        // Ход передачи приходит дважды в секунду. Мягкая пружина не успевает остановиться между шагами, и узор течёт, а не дёргается.
+        let shown = if self.animated { ui.spring_with("progress", part, Spring::critically_damped().frequency(5.0)) } else { part };
         ui.stack().w_fill().h(HEIGHT).rounded(20).overflow_hidden().bg(TRACK).children(|ui| {
-            texture(ui, t, Sizing::FILL, HEIGHT, shown);
+            if self.animated { texture(ui, t, Sizing::FILL, HEIGHT, shown) } else {
+                let color = Color::hex(look(t).1[0]);
+                ui.canvas(Sizing::FILL, HEIGHT).pointer_events_none().paint(|p| p.rect(Rect::new(0.0, 0.0, p.size().0 * shown, HEIGHT), color));
+            }
             ui.row().fill().px(16).gap(12).items_center().text_color(WHITE).children(|ui| {
                 about(ui, t, "В очереди: начнётся после текущих");
                 ui.column().gap(8).items_end().children(|ui| {
@@ -316,7 +324,7 @@ impl Screen {
 
     fn collapse(&mut self, collapsed: bool) {
         self.collapsed = collapsed;
-        host::save_collapsed(collapsed);
+        host::save("collapsed", collapsed);
     }
 
     fn connect(&mut self, ui: &mut Ui<'_>, k: f32) {
@@ -538,8 +546,10 @@ fn is_gray(t: &TransferView) -> bool { t.status.ended() && t.status != Status::D
 /// Яркость цвета, как у grayscale(1) в CSS.
 fn gray([r, g, b]: [u8; 3]) -> u8 { (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8 }
 
+fn look(t: &TransferView) -> Texture { TEXTURES[t.id.bytes().map(usize::from).sum::<usize>() % TEXTURES.len()] }
+
 fn texture(ui: &mut Ui<'_>, t: &TransferView, width: impl Into<Sizing>, height: f32, shown: f32) {
-    let ((w, h), colors, tone, by_row) = TEXTURES[t.id.bytes().map(usize::from).sum::<usize>() % TEXTURES.len()];
+    let ((w, h), colors, tone, by_row) = look(t);
     ui.canvas(width, height).pointer_events_none().paint(|p| {
         let columns = (p.size().0 / w).ceil();
         let edge = (columns * 0.12).max(4.0); // ширина края, который рассыпается

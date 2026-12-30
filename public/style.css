@@ -130,9 +130,14 @@ button:disabled { color: var(--soft); cursor: default; }
 #text-form { display: flex; align-items: stretch; gap: 0.5rem; margin-top: 1.25rem; }
 #text { flex: 1; min-width: 0; min-height: 3rem; max-height: 9rem; padding: 0.75rem 1rem; background: var(--raised); border: 0; border-radius: 0.875rem; color: inherit; font: inherit; resize: none; }
 #text::placeholder { color: var(--soft); opacity: 1; }
-.title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
+.title { min-height: 2.5rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
 .title h2 { margin: 0; }
 .title button { min-height: 2.5rem; padding: 0.25rem 1rem; }
+.switch { display: flex; align-items: center; gap: 0.625rem; min-height: 2.5rem; color: var(--soft); font-size: 0.9375rem; cursor: pointer; }
+.switch input { appearance: none; width: 2.75rem; height: 1.625rem; margin: 0; padding: 0.1875rem; background: color-mix(in srgb, var(--ink) 25%, transparent); border-radius: 1rem; cursor: pointer; }
+.switch input::before { content: ""; display: block; width: 1.25rem; height: 1.25rem; background: #fff; border-radius: 50%; }
+.switch input:checked { background: var(--go); }
+.switch input:checked::before { margin-left: 1.125rem; background: var(--on-go); }
 .desktop { display: none; margin-top: 0.75rem; text-align: center; }
 @media (hover: hover) and (pointer: fine) { .desktop { display: block; } }
 #error { margin-top: 0.75rem; }
