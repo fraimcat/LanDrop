@@ -574,7 +574,7 @@ fn qr(ui: &mut Ui<'_>, url: &str, k: f32, button: bool) -> Response {
 fn pin(ui: &mut Ui<'_>, pin: &str, height: f32, cell: f32, radius: f32, text: f32, spacing: f32) {
     ui.stack().w_fill().h(height).rounded(radius).overflow_hidden().children(|ui| {
         ui.canvas(Sizing::FILL, height).pointer_events_none().paint(|p| {
-            for y in 0..(height / cell) as usize {
+            for y in 0..(height / cell).ceil() as usize {
                 for x in 0..(p.size().0 / cell).ceil() as usize {
                     let color = [0xb5dd57, 0xc9f26b, 0xd6f98a][(noise(x as f32, y as f32) * 3.0) as usize % 3];
                     p.rect(Rect::new(x as f32 * cell, y as f32 * cell, cell, cell), Color::hex(color));
