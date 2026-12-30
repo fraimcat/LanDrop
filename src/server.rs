@@ -160,6 +160,7 @@ pub struct TransferView {
     pub paused: Option<&'static str>,
     pub incoming: bool,
     pub peer: String,
+    pub peer_id: String,
 }
 
 /// Всё, что видит одно устройство.
@@ -407,6 +408,7 @@ impl App {
                     .then_some(if t.on_receiver { "Передача стоит: ждём получателя" } else { "Передача стоит: ждём отправителя" }),
                 incoming: t.to == device,
                 peer: state.devices[if t.to == device { t.from } else { t.to }].name.clone(),
+                peer_id: state.devices[if t.to == device { t.from } else { t.to }].id.clone(),
             }).collect(),
         }
     }

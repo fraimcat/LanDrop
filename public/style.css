@@ -149,6 +149,7 @@ button:disabled { color: var(--soft); cursor: default; }
 
 /* Предложение и завершённый файл: узор свёрнут в значок */
 [data-view="offer"], [data-view="ended"] { grid-template-columns: auto minmax(0, 1fr); gap: 0 0.875rem; }
+[data-view="ended"] { grid-template-columns: auto minmax(0, 1fr) auto; }
 [data-view="offer"] .meta, [data-view="ended"] .meta { color: var(--soft); }
 [data-view="offer"] { padding: 1rem; background: var(--raised); }
 [data-view="offer"] :is(canvas, .photo) { width: 4rem; height: 4rem; border-radius: 0.875rem; }
@@ -161,6 +162,10 @@ button:disabled { color: var(--soft); cursor: default; }
 [data-view="ended"] :is(canvas, .photo) { width: 3rem; height: 3rem; border-radius: 0.75rem; }
 [data-view="ended"]:not([data-status="done"]) :is(canvas, .photo) { opacity: 0.3; filter: grayscale(1); }
 [data-status="failed"] .status { color: var(--error); }
+.again { grid-area: 1 / 3; min-height: 2.75rem; padding: 0.5rem 1rem; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+/* На телефоне длинная надпись не оставила бы места имени файла */
+.again .long { display: none; }
+@media (min-width: 30rem) { .again .long { display: inline; } .again .short { display: none; } }
 
 /* Сообщение */
 .message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 1rem; background: var(--raised); border-radius: 1.25rem; }

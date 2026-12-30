@@ -3,6 +3,7 @@ const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'applicatio
 
 const tab = String(Math.random()).slice(2);
 const myFiles = new Map(); // id передачи -> File или Blob папки, пока получатель не принял
+const sentItems = new Map(); // id передачи -> File или папка, чтобы отправить ещё раз
 const queue = new Set(); // принятые файлы, которые ждут окончания текущих загрузок
 const rows = new Map(); // id передачи -> элемент списка
 let state = { devices: [], transfers: [] };
@@ -121,21 +122,29 @@ function recipients() {
 }
 
 // items: File или папка { name, files: [{ path, file }] }
-async function sendFiles(items) {
+// to: кому, если не выбранным. Возвращает, всё ли предложено.
+async function sendFiles(items, to) {
   showError();
-  if (!items.length) return;
+  if (!items.length) return false;
   const sent = items.map(() => []); // для каждого файла — номера его передач
   try {
     const offers = items.map(asOffer);
-    for (const to of recipients()) {
-      const { ids } = await api('/api/transfers', post({ to, tab, files: offers.map(({ offer }) => offer) }));
-      ids.forEach((id, i) => { myFiles.set(id, offers[i].body); sent[i].push(id); });
+    for (const device of to ?? recipients()) {
+      const { ids } = await api('/api/transfers', post({ to: device, tab, files: offers.map(({ offer }) => offer) }));
+      ids.forEach((id, i) => { myFiles.set(id, offers[i].body); sentItems.set(id, items[i]); sent[i].push(id); });
       startUploads(); // получатель мог принять раньше, чем пришёл этот ответ
     }
   } catch (err) {
     showError(err);
   }
   previews = previews.then(() => sendPreviews(items, sent));
+  return sent.every((ids) => ids.length);
+}
+
+// Тот же файл тому же устройству новой передачей, прежняя уходит из списка.
+async function sendAgain(id) {
+  const old = state.transfers.find((t) => t.id === id);
+  if (await sendFiles([sentItems.get(id)], [old.peer_id])) await api(`/api/transfers/${id}/hide`, post({})).catch(showError);
 }
 
 let previews = Promise.resolve(); // по одной: большое фото занимает много памяти
@@ -436,6 +445,13 @@ function createRow(id) {
   const row = $('transfer-template').content.firstElementChild.cloneNode(true);
   row.querySelector('.accept').addEventListener('click', () => accept(id));
   row.querySelector('.cancel').addEventListener('click', () => { queue.delete(id); cancel(id); });
+  const again = row.querySelector('.again');
+  again.addEventListener('click', async () => {
+    again.dataset.busy = again.disabled = true; // второе нажатие отправило бы файл дважды
+    await sendAgain(id);
+    delete again.dataset.busy;
+    render();
+  });
   // По id, как в окне приложения: у обеих сторон файл одного цвета.
   row.texture = TEXTURES[[...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % TEXTURES.length];
   rows.set(id, row);
@@ -482,6 +498,10 @@ function renderTransfer(t) {
   row.querySelector('.accept').hidden = !undecided;
   row.querySelector('.actions').hidden = !running;
   setText(row.querySelector('.cancel'), undecided ? 'Отклонить' : 'Отменить');
+  if (['done', 'rejected'].includes(t.status)) sentItems.delete(t.id);
+  const again = row.querySelector('.again');
+  again.hidden = running || !sentItems.has(t.id);
+  again.disabled = 'busy' in again.dataset || !state.devices.some((d) => d.id === t.peer_id);
   const place = row.parentNode;
   if (undecided && row.parentNode !== $('offers')) $('offers').append(row);
   if (!undecided && row.parentNode !== $('transfers')) $('transfers').prepend(row);
@@ -527,7 +547,7 @@ function render() {
       row.remove();
       rows.delete(id);
       frames.get(id)?.remove();
-      for (const map of [frames, starting, queue]) map.delete(id);
+      for (const map of [frames, starting, queue, sentItems]) map.delete(id);
     }
   }
   state.transfers.forEach(renderTransfer);

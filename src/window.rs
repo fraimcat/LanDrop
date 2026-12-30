@@ -221,8 +221,9 @@ impl Screen {
         if ui.button(label).small().when(action.is_some(), |b| b.primary()).disabled(action.is_none()).clicked() && let Some(action) = action { action(&self.update) }
     }
 
-    fn feed(&self, ui: &mut Ui<'_>, view: &View) {
-        let undecided = |t: &&TransferView| t.incoming && t.status == Status::Offered && !self.host.is_queued(&t.id);
+    fn feed(&mut self, ui: &mut Ui<'_>, view: &View) {
+        let host = self.host.clone();
+        let undecided = |t: &&TransferView| t.incoming && t.status == Status::Offered && !host.is_queued(&t.id);
         if view.transfers.is_empty() {
             ui.text("Здесь появятся файлы и сообщения, которые вы отправите или получите.").w_fill().muted();
         }
@@ -250,7 +251,7 @@ impl Screen {
                     }
                 });
                 for t in view.transfers.iter().rev().filter(|t| !undecided(t)) {
-                    ui.key(&t.id, |ui| if let Some(text) = &t.text { self.message(ui, t, text) } else if t.status.ended() { self.ended(ui, t) } else { self.running(ui, t) });
+                    ui.key(&t.id, |ui| if let Some(text) = &t.text { self.message(ui, t, text) } else if t.status.ended() { self.ended(ui, t, view) } else { self.running(ui, t) });
                 }
             });
         }
@@ -266,8 +267,20 @@ impl Screen {
         });
     }
 
-    fn ended(&self, ui: &mut Ui<'_>, t: &TransferView) {
-        ui.row().w_fill().gap(14).items_center().children(|ui| { self.icon(ui, t, 48.0); about(ui, t, "") });
+    fn ended(&mut self, ui: &mut Ui<'_>, t: &TransferView, view: &View) {
+        let opens = t.incoming && t.status == Status::Done;
+        let repeats = !t.incoming && matches!(t.status, Status::Canceled | Status::Failed);
+        ui.row().w_fill().gap(14).items_center().children(|ui| {
+            self.icon(ui, t, 48.0);
+            about(ui, t, "");
+            let Some(exists) = self.host.has_file(&t.id).filter(|_| opens || repeats) else { return };
+            let online = opens || view.devices.iter().any(|d| d.id == t.peer_id);
+            let label = if !exists { "Файла уже нет" } else if opens { "Открыть" } else { "Отправить ещё раз" };
+            if ui.button(label).small().disabled(!exists || !online).clicked() {
+                let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
+                self.error = done.err().unwrap_or_default();
+            }
+        });
     }
 
     fn icon(&self, ui: &mut Ui<'_>, t: &TransferView, size: f32) {

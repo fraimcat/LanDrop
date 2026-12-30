@@ -28,6 +28,8 @@ pub struct Host {
     files: Mutex<HashMap<String, Files>>,
     /// Принятые, до которых не дошла очередь.
     queue: Mutex<HashSet<String>>,
+    /// id передачи -> отправленный или полученный файл либо папка; None — на диске его уже нет.
+    paths: Mutex<HashMap<String, Option<PathBuf>>>,
     turns: Semaphore,
     runtime: Handle,
 }
@@ -93,10 +95,11 @@ fn reserve(folder: &Path, name: &str) -> Result<PathBuf> {
 }
 
 /// Ставит готовую папку на свободное имя: «Отпуск», затем «Отпуск (1)».
-fn place(part: &Path, folder: &Path, name: &str) -> Result<()> {
+fn place(part: &Path, folder: &Path, name: &str) -> Result<PathBuf> {
     let path = (0..).map(|i| folder.join(if i == 0 { name.to_owned() } else { format!("{name} ({i})") }))
         .find(|path| path.symlink_metadata().is_err()).unwrap();
-    fs::rename(part, path)
+    fs::rename(part, &path)?;
+    Ok(path)
 }
 
 /// Все файлы папки: путь внутри неё, размер и где лежит. Ссылки пропускаются: они могут вести по кругу.
@@ -124,7 +127,7 @@ impl Drop for Part {
 impl Host {
     pub fn new(app: Arc<App>, folder: PathBuf, runtime: Handle) -> Arc<Host> {
         let device = app.add_host(&saved_name());
-        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), turns: Semaphore::new(AT_ONCE), runtime })
+        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), paths: Mutex::default(), turns: Semaphore::new(AT_ONCE), runtime })
     }
 
     /// Начинает отправку, когда получатель принял файл, и сообщает окну о каждом изменении.
@@ -154,7 +157,7 @@ impl Host {
 
     pub fn send(&self, to: &[String], paths: &[PathBuf]) -> std::result::Result<(), String> {
         let mut problem = Ok(());
-        let mut chosen = Vec::new();
+        let (mut chosen, mut sources) = (Vec::new(), Vec::new());
         for path in paths {
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match fs::metadata(path) {
@@ -164,10 +167,14 @@ impl Host {
                         let paths: Files = found.iter().map(|(_, size, path)| (path.clone(), *size)).collect();
                         let files: Vec<_> = found.into_iter().map(|(name, size, _)| (name, size)).collect();
                         chosen.push((paths, Offer { name, size: files.iter().map(|f| f.1).sum(), files }));
+                        sources.push(path);
                     }
                     Err(_) => problem = Err(format!("Не удалось прочитать папку «{name}»")),
                 },
-                Ok(info) => chosen.push(([(path.clone(), info.len())].into(), Offer { name, size: info.len(), files: Vec::new() })),
+                Ok(info) => {
+                    chosen.push(([(path.clone(), info.len())].into(), Offer { name, size: info.len(), files: Vec::new() }));
+                    sources.push(path);
+                }
                 Err(_) => problem = Err(format!("Не удалось прочитать файл «{name}»")),
             }
         }
@@ -179,6 +186,7 @@ impl Host {
             match self.app.offer(self.device, HOST_TAB, to, offers.clone()) {
                 Ok(ids) => for (i, id) in ids.into_iter().enumerate() {
                     sent[i].push(id.clone());
+                    self.paths.lock().unwrap().insert(id.clone(), Some(sources[i].clone()));
                     waiting.insert(id, paths[i].clone());
                 },
                 Err(Fail::Http(_, message)) => problem = Err(message),
@@ -194,6 +202,31 @@ impl Host {
             for id in ids { app.set_preview(id, png.clone()); }
         });
         problem
+    }
+
+    /// Есть ли файл этой передачи: None — о нём ничего не известно, false — его удалили или перенесли.
+    pub fn has_file(&self, id: &str) -> Option<bool> { self.paths.lock().unwrap().get(id).map(Option::is_some) }
+
+    /// Проверяет диск, только когда файл понадобился.
+    fn file(&self, id: &str) -> Option<PathBuf> {
+        let mut paths = self.paths.lock().unwrap();
+        let path = paths.get_mut(id)?;
+        if path.as_ref().is_some_and(|path| !path.exists()) { *path = None }
+        path.clone()
+    }
+
+    pub fn open(&self, id: &str) -> std::result::Result<(), String> {
+        let Some(path) = self.file(id) else { return Ok(()) }; // об этом скажет сама кнопка
+        open::that_detached(path).map_err(|_| "Не удалось открыть файл: для него нет программы".into())
+    }
+
+    /// Отправляет тот же файл тому же устройству новой передачей, а прежнюю убирает из списка.
+    pub fn resend(&self, id: &str, to: &str) -> std::result::Result<(), String> {
+        let Some(path) = self.file(id) else { return Ok(()) };
+        self.send(&[to.into()], &[path])?;
+        self.paths.lock().unwrap().remove(id);
+        self.app.hide(id, self.device);
+        Ok(())
     }
 
     async fn upload(self: Arc<Host>, id: String, files: Files) {
@@ -240,7 +273,9 @@ impl Host {
         if download.files.is_empty() {
             write(download, &part.0, download.size).await?;
             let path = reserve(&self.folder, &name)?;
-            return fs::rename(&part.0, &path).inspect_err(|_| { let _ = fs::remove_file(&path); });
+            fs::rename(&part.0, &path).inspect_err(|_| { let _ = fs::remove_file(&path); })?;
+            self.paths.lock().unwrap().insert(id.into(), Some(path));
+            return Ok(());
         }
         for (path, size) in std::mem::take(&mut download.files) {
             let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
@@ -248,7 +283,9 @@ impl Host {
             fs::create_dir_all(&folder)?;
             write(download, &reserve(&folder, &safe_name(name))?, size).await?;
         }
-        place(&part.0, &self.folder, &name)
+        let path = place(&part.0, &self.folder, &name)?;
+        self.paths.lock().unwrap().insert(id.into(), Some(path));
+        Ok(())
     }
 }
 
@@ -346,6 +383,18 @@ mod tests {
         for _ in 0..200 { if files(&b).len() == 2 { break } tokio::time::sleep(Duration::from_millis(10)).await }
         assert_eq!(files(&b), ["фото (1).bin", "фото.bin"]);
 
+        // Повтор: прежняя передача уходит из списка отправителя, новая ждёт согласия. Без файла ничего не отправляется.
+        let (old, count) = (last(&a).id, app.view(a.device).transfers.len());
+        a.resend(&old, &to[0]).unwrap();
+        let again = last(&a);
+        assert!(again.id != old && again.status == Status::Offered && again.peer_id == to[0]);
+        assert_eq!((app.view(a.device).transfers.len(), a.has_file(&old)), (count, None));
+        app.cancel(&again.id, false, false);
+        fs::rename(&source, root.join("унесли")).unwrap();
+        a.resend(&again.id, &to[0]).unwrap();
+        assert_eq!((last(&a).id, a.has_file(&again.id)), (again.id.clone(), Some(false)));
+        fs::rename(root.join("унесли"), &source).unwrap();
+
         // Папка приходит с тем же содержимым, второй раз — под новым именем.
         let trip = root.join("Отпуск");
         fs::create_dir_all(trip.join("день 1/море")).unwrap();
@@ -356,6 +405,7 @@ mod tests {
             assert_eq!((last(&b).files, last(&b).size), (4, 1_000_004));
             b.accept(last(&b).id);
             wait(&a, |t| t.status == Status::Done).await;
+            assert_eq!(b.file(&last(&b).id), Some(b.folder.join(saved)));
             let (mut sent, mut got) = (walk(&trip).unwrap(), walk(&b.folder.join(saved)).unwrap());
             for list in [&mut sent, &mut got] { list.sort() }
             assert_eq!(sent.len(), got.len());
