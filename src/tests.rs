@@ -293,6 +293,35 @@ async fn connection_hangs_without_closing() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn paused_transfer_names_who_it_waits_for() {
+    let (_, sender, receiver) = pair(|_| {}).await;
+    let mut parts = Vec::new();
+    for name in ["молчит отправитель", "не читает получатель"] {
+        let size = 1000 * MB;
+        let id = sender.offer(&receiver, name, size).await;
+        let mut download = receiver.accept(&id);
+        sender.status(&id, "waiting").await;
+        // Первый присылает 1 МБ и замолкает, второй шлёт без остановки.
+        let limit = if parts.is_empty() { 16 } else { usize::MAX };
+        let chunks = stream::repeat(Bytes::from(vec![0; 64 * 1024])).take(limit).chain(stream::pending());
+        let upload = sender.upload(&id, streamed(chunks), size);
+        parts.push((id, finish(&mut download).await.unwrap(), upload));
+    }
+    let (first, second) = (parts[0].0.clone(), parts[1].0.clone());
+    // Первого получателя читаем, второго нет.
+    let (_, (mut response, _connection), _upload) = parts.remove(0);
+    let _reading = Task(tokio::spawn(async move { while let Some(Ok(_)) = response.frame().await {} }));
+    let paused = |id: String, text: &'static str| move |s: &Value| s["transfers"].as_array().unwrap().iter().any(|t| t["id"] == id && t["paused"] == text && t["speed"] == 0);
+    sender.until(paused(first, "Передача стоит: ждём отправителя")).await;
+    receiver.until(paused(second.clone(), "Передача стоит: ждём получателя")).await;
+
+    // Получатель ожил: снова скорость.
+    let (_, (mut response, _connection), _upload) = parts.remove(0);
+    let _reading = Task(tokio::spawn(async move { while let Some(Ok(_)) = response.frame().await { sleep(Duration::from_millis(5)).await } }));
+    receiver.until(|s| s["transfers"].as_array().unwrap().iter().any(|t| t["id"] == second && t["paused"].is_null() && t["speed"].as_u64() > Some(0))).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sender_never_starts() {
     let (_, sender, receiver) = pair(|o| o.answer = Duration::from_millis(300)).await;
     let id = sender.offer(&receiver, "a.bin", MB).await;

@@ -190,6 +190,7 @@ fn about(ui: &mut Ui<'_>, t: &TransferView) {
         Status::Offered if t.incoming => String::new(),
         Status::Offered => "Ждём, пока получатель примет".into(),
         Status::Waiting => "Начинаем…".into(),
+        Status::Active if let Some(paused) = t.paused => paused.into(),
         Status::Active => format!("{}/с · передано {}", format_size(t.speed), format_size(t.sent)),
         Status::Done if t.incoming => "Получено, лежит в «Загрузках»".into(),
         Status::Done => "Отправлено".into(),

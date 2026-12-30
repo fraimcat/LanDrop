@@ -260,7 +260,7 @@ function statusText(t) {
       if (queue.has(t.id)) return 'В очереди: начнётся после текущей загрузки';
       return isStarting(t) ? 'Начинаем…' : '';
     case 'waiting': return 'Начинаем…';
-    case 'active': return `${formatSize(t.speed)}/с · передано ${formatSize(t.sent)}`;
+    case 'active': return t.paused ?? `${formatSize(t.speed)}/с · передано ${formatSize(t.sent)}`;
     case 'done': return t.incoming ? 'Получено' : 'Отправлено';
     case 'rejected': return t.incoming ? 'Вы отклонили файл' : 'Получатель отклонил файл';
     default: return t.reason;

@@ -22,6 +22,8 @@ use unicode_normalization::UnicodeNormalization;
 const MAX_ATTEMPTS: u32 = 5;
 const LOCK: Duration = Duration::from_secs(5 * 60);
 const KEEP_ENDED: Duration = Duration::from_secs(10 * 60);
+/// Столько без движения — и вместо скорости показываем, кого ждём.
+const PAUSE: Duration = Duration::from_secs(3);
 const MAX_JSON: usize = 1_000_000;
 pub const HOST_TAB: &str = "window";
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -86,6 +88,8 @@ struct Transfer {
     measured: u64,
     measured_at: Instant,
     moved_at: Instant,
+    /// Следующий шаг за получателем: он ещё не забрал то, что прислал отправитель.
+    on_receiver: bool,
     start: Option<oneshot::Sender<Start>>,
     cancel: CancellationToken,
 }
@@ -112,6 +116,9 @@ pub struct TransferView {
     pub status: Status,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<&'static str>,
+    /// Передача стоит: кого она ждёт.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<&'static str>,
     pub incoming: bool,
     pub peer: String,
 }
@@ -264,6 +271,8 @@ impl App {
             devices: state.devices.iter().enumerate().filter(|(i, d)| *i != device && !d.tabs.is_empty()).map(|(_, d)| peer(d)).collect(),
             transfers: state.transfers.iter().filter(|t| t.from == device || t.to == device).map(|t| TransferView {
                 id: t.id.clone(), name: t.name.clone(), size: t.size, sent: t.sent, speed: t.speed.round() as u64, status: t.status, reason: t.reason,
+                paused: (t.status == Status::Active && t.moved_at.elapsed() > PAUSE)
+                    .then_some(if t.on_receiver { "Передача стоит: ждём получателя" } else { "Передача стоит: ждём отправителя" }),
                 incoming: t.to == device,
                 peer: state.devices[if t.to == device { t.from } else { t.to }].name.clone(),
             }).collect(),
@@ -297,7 +306,7 @@ impl App {
             active = true;
             let current = (t.sent - t.measured) as f64 / (now - t.measured_at).as_secs_f64().max(0.001);
             t.speed = if t.speed > 0.0 { t.speed * 0.7 + current * 0.3 } else { current };
-            if t.sent != t.measured { t.moved_at = now }
+            if t.sent != t.measured { t.moved_at = now } else if now - t.moved_at > PAUSE { t.speed = 0.0 } // после паузы считаем заново
             t.measured = t.sent;
             t.measured_at = now;
             if now - t.moved_at > self.options.stall { stalled.push(t.id.clone()) }
@@ -410,14 +419,16 @@ impl App {
         let _guard = UploadGuard { app: self.clone(), id: id.clone() };
         let receive = async {
             let mut left = length.unwrap_or(0);
+            let step = |sent: usize, on_receiver| if let Some(t) = self.lock().transfers.iter_mut().find(|t| t.id == id) { t.sent += sent as u64; t.on_receiver = on_receiver };
             while let Some(frame) = body.frame().await {
                 let Ok(chunk) = frame.map_err(|_| ())?.into_data() else { continue };
                 if chunk.is_empty() { continue }
                 left = left.checked_sub(chunk.len() as u64).ok_or(())?;
-                if let Some(t) = self.lock().transfers.iter_mut().find(|t| t.id == id) { t.sent += chunk.len() as u64 }
+                step(chunk.len(), true);
                 if chunks.send(chunk).await.is_err() {
                     cancel.cancelled().await; // причину назовёт страж загрузки
                 }
+                if left > 0 { step(0, false) }
             }
             if left > 0 { return Err(()) } // файл стал короче, пока его читали
             if on_delivered.await.is_err() { cancel.cancelled().await }
@@ -520,7 +531,7 @@ impl App {
             ids.push(id.clone());
             state.transfers.push(Transfer {
                 id, name: or(clean(&name, 255), "file"), size, from: device, to, tab: tab.into(), status: Status::Offered, reason: None,
-                sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, start: None, cancel: CancellationToken::new(),
+                sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, on_receiver: false, start: None, cancel: CancellationToken::new(),
             });
         }
         self.push(&mut state);
