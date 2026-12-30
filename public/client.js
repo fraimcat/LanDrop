@@ -57,6 +57,7 @@ function connect() {
     $('offline').hidden = true;
     $('app').hidden = true;
     $('login').hidden = false;
+    redraw(); // пока экран был скрыт, узор PIN-кода не рисовался и застыл на полпути
   });
   source.onerror = () => {
     source.close();
@@ -78,11 +79,11 @@ async function login(credentials) {
   $('login-error').textContent = '';
   try {
     await api('/api/login', post({ ...credentials, name: deviceName() }));
-    $('pin').value = '';
-    showPin();
   } catch (err) {
     $('login-error').textContent = err.message;
   }
+  $('pin').value = '';
+  showPin();
   connect();
 }
 
@@ -93,9 +94,17 @@ function enter() {
   login({ token });
 }
 
+let entering = false; // Enter сразу после последней цифры отправил бы PIN-код второй раз
+async function enterPin() {
+  const pin = $('pin').value;
+  if (entering || !/^[0-9]{6}$/.test(pin)) return;
+  entering = true;
+  await login({ pin });
+  entering = false;
+}
 $('login-form').addEventListener('submit', (event) => {
   event.preventDefault();
-  login({ pin: $('pin').value });
+  enterPin();
 });
 addEventListener('hashchange', enter);
 
@@ -402,7 +411,13 @@ function showPin() {
   // Чуть дальше последней цифры: край рассыпается, а она должна целиком лежать на узоре.
   setTexture($('pin-texture'), PIN_TEXTURE, length ? Math.min(1, (length + 0.6) / 6) : 0);
 }
-$('pin').addEventListener('input', showPin);
+$('pin').addEventListener('input', () => {
+  // Не maxlength: он обрезал бы вставленное «123 456» раньше, чем уйдёт пробел.
+  const digits = $('pin').value.replace(/\D/g, '').slice(0, 6);
+  if ($('pin').value !== digits) $('pin').value = digits; // лишнее присваивание сдвинуло бы курсор
+  showPin();
+  enterPin();
+});
 showPin(); // иначе первая цифра появилась бы без анимации: узору не от чего расти
 
 // --- Отображение: всё, что пришло от других, выводится только через textContent ---
