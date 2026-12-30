@@ -185,7 +185,7 @@ impl Screen {
     fn send(&mut self, ui: &mut Ui<'_>, view: &View) {
         ui.row().w_fill().gap(10).items_center().children(|ui| {
             ui.title("LanDrop");
-            self.update(ui);
+            self.update(ui, true);
             ui.spacer();
             ui.text("Вы").muted();
             let name = ui.text_input(&mut self.name).w(if matches!(*self.update.state.lock().unwrap(), State::Nothing) { 176 } else { 148 }).max_length(40).aria_label("Имя этого устройства").response();
@@ -251,12 +251,12 @@ impl Screen {
             ui.text("Откройте его в браузере, чтобы передавать файлы. Это окно закроется.").muted();
             if ui.button("Открыть в браузере").primary().large().clicked() && open::that_detached(url).is_ok() { ui.quit() }
             ui.text(format_args!("http://landrop.local:{}", url.rsplit(':').next().unwrap_or_default())).text_sm().muted().selectable();
-            self.update(ui);
+            self.update(ui, false);
         });
     }
 
-    /// Кнопка обновления. Пока новой версии нет, её не видно.
-    fn update(&self, ui: &mut Ui<'_>) {
+    /// Кнопка обновления. Пока новой версии нет, её не видно. primary — выделить цветом.
+    fn update(&self, ui: &mut Ui<'_>, primary: bool) {
         let (label, action): (_, Option<fn(&Arc<Update>)>) = match &*self.update.state.lock().unwrap() {
             State::Nothing => return,
             State::Found(_) => ("Обновить приложение".into(), Some(Update::download)),
@@ -265,7 +265,7 @@ impl Screen {
             State::Restarting => ("Перезапускаем…".into(), None),
             State::Failed => ("Скачать с сайта".into(), Some(|_| { let _ = open::that_detached(update::page()); })),
         };
-        if ui.button(label).small().when(action.is_some(), |b| b.primary()).disabled(action.is_none()).clicked() && let Some(action) = action { action(&self.update) }
+        if ui.button(label).small().when(primary && action.is_some(), |b| b.primary()).disabled(action.is_none()).clicked() && let Some(action) = action { action(&self.update) }
     }
 
     fn feed(&mut self, ui: &mut Ui<'_>, view: &View) {
