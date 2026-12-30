@@ -21,6 +21,13 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+      # Иначе обновлённое приложение считало бы себя старым и без конца предлагало обновиться.
+      - name: Номер версии совпадает с тегом
+        shell: bash
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -q "^version = \"$version\"" Cargo.toml && grep -q "<string>$version</string>" mac/Info.plist ||
+            { echo "::error::Тег $GITHUB_REF_NAME, а в Cargo.toml или mac/Info.plist другой номер"; exit 1; }
       - run: rustup update stable --no-self-update && rustup default stable
       - name: Библиотеки для окна на Linux
         if: runner.os == 'Linux'
