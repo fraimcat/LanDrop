@@ -1,6 +1,6 @@
 [package]
 name = "landrop"
-version = "1.4.12"
+version = "1.4.13"
 edition = "2024"
 description = "Передача файлов между устройствами в локальной сети"
 publish = false

@@ -546,6 +546,31 @@ async fn preview_is_seen_by_the_two_sides_only() {
     assert_eq!(get(&stranger).await.status, 404);
 }
 
+/// Страница с экрана «Домой» на iPhone: окно открывается по другому адресу, где устройство не вошло.
+#[tokio::test(flavor = "multi_thread")]
+async fn download_window_works_without_login_but_only_with_its_key() {
+    let (server, sender, receiver) = pair(|_| {}).await;
+    let id = sender.offer(&receiver, "a.txt", 2).await;
+    receiver.status(&id, "offered").await;
+    let window = format!("/api/transfers/{id}/window");
+    assert_eq!(server.call("GET", &window, &[], "").await.status, 401);
+    assert_eq!(server.call("GET", &window, &[("Cookie", &sender.cookie)], "").await.status, 404);
+    assert_eq!(server.call("GET", &format!("/api/transfers/{id}/x/download"), &[], "").await.status, 401);
+
+    server.app.set_address(Some("http://landrop.local:8000".into()), None);
+    let reply = server.call("GET", &window, &[("Cookie", &receiver.cookie)], "").await;
+    let page = reply.headers["location"].to_str().unwrap().strip_prefix("http://landrop.local:8000").unwrap().to_owned();
+    assert_eq!((reply.status, server.call("GET", &page, &[], "").await.status), (302, 200));
+
+    let path = page.replace("/open", "/download");
+    let mut download = { let (server, path) = (server.clone(), path.clone()); Task(tokio::spawn(async move { server.call("GET", &path, &[], "").await })) };
+    sender.status(&id, "waiting").await;
+    let _upload = sender.upload(&id, full("ok"), 2);
+    assert_eq!(finish(&mut download).await.body, "ok");
+    receiver.status(&id, "done").await;
+    assert_eq!(server.call("GET", &path, &[], "").await.status, 409);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn accepted_file_waits_while_the_sender_is_busy_with_another() {
     let (_server, sender, receiver) = pair(|o| o.answer = Duration::from_millis(300)).await;

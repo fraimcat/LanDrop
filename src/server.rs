@@ -125,6 +125,8 @@ struct Transfer {
     on_receiver: bool,
     start: Option<oneshot::Sender<Start>>,
     cancel: CancellationToken,
+    /// Заменяет вход в окне загрузки на iPhone: оно открыто по другому адресу, где устройство не вошло.
+    key: Option<String>,
 }
 
 struct State {
@@ -323,7 +325,7 @@ impl Transfer {
         Transfer {
             id: random_id(), name: or(clean(&offer.name, 255), "file"), size: offer.size, files: offer.files, text: None, preview: None, hidden: Vec::new(), from, to, tab: tab.into(),
             status: Status::Offered, reason: None, sent: 0, speed: 0.0, measured: 0, measured_at: now, moved_at: now, on_receiver: false,
-            start: None, cancel: CancellationToken::new(),
+            start: None, cancel: CancellationToken::new(), key: None,
         }
     }
 }
@@ -762,7 +764,7 @@ impl App {
         Ok(ids)
     }
 
-    async fn handle(self: Arc<App>, req: Request<Incoming>, ip: IpAddr) -> Reply {
+    async fn handle(self: Arc<App>, req: Request<Incoming>, ip: IpAddr, own_ip: IpAddr) -> Reply {
         let path = req.uri().path().to_owned();
         if req.method() == Method::GET {
             let file: Option<(&str, &'static [u8])> = match path.as_str() {
@@ -801,6 +803,16 @@ impl App {
             }
             _ => {}
         }
+        let parts: Vec<_> = path.split('/').collect();
+        if let ["", "api", "transfers", id, key, action] = parts[..] {
+            let valid = self.lock().transfers.iter().any(|t| t.id == id && t.key.as_deref() == Some(key));
+            match (&method, action) {
+                // Сначала страница: в пустом окне загрузка у iPhone не начинается.
+                (&Method::GET, "open") if valid => return Ok(reply(StatusCode::OK, "text/html; charset=utf-8", full("<!doctype html><title>LanDrop</title><meta http-equiv=\"refresh\" content=\"0;url=download\">"))),
+                (&Method::GET, "download") if valid => return self.download(id.to_owned()).await,
+                _ => {}
+            }
+        }
         let Some(device) = device else { return fail(StatusCode::UNAUTHORIZED, "Нужно войти заново") };
         match (&method, path.as_str()) {
             (&Method::POST, "/api/name") => {
@@ -829,6 +841,19 @@ impl App {
         let id = id.to_owned();
         match (&method, action, role) {
             (&Method::GET, "download", Some((_, true))) => self.download(id).await,
+            // Окно с кнопкой закрытия iPhone открывает только для другого адреса: с имени уводим на цифры, с цифр — на имя.
+            (&Method::GET, "window", Some((_, true))) => {
+                let host = text(header::HOST);
+                let (name, port) = host.rsplit_once(':').unwrap_or((host, "80"));
+                let numeric = name.parse::<IpAddr>().is_ok();
+                let origin = if numeric { self.address().unwrap_or_default() } else { format!("http://{}", SocketAddr::new(own_ip, port.parse().unwrap_or(80))) };
+                let key = random_id();
+                let location = format!("{origin}/api/transfers/{id}/{key}/open");
+                if let Some(t) = self.lock().transfers.iter_mut().find(|t| t.id == id) { t.key = Some(key) }
+                let mut res = reply(StatusCode::FOUND, "text/plain", full(""));
+                res.headers_mut().insert(header::LOCATION, HeaderValue::try_from(location).unwrap());
+                Ok(res)
+            }
             (&Method::PUT, "upload", Some((true, _))) => {
                 let length = match req.headers().get(header::CONTENT_LENGTH) {
                     _ if req.headers().contains_key(header::TRANSFER_ENCODING) => None,
@@ -860,8 +885,8 @@ impl App {
         }
     }
 
-    async fn respond(self: Arc<App>, req: Request<Incoming>, ip: IpAddr) -> Result<Response<Body>, &'static str> {
-        let mut res = match self.handle(req, ip).await {
+    async fn respond(self: Arc<App>, req: Request<Incoming>, ip: IpAddr, own_ip: IpAddr) -> Result<Response<Body>, &'static str> {
+        let mut res = match self.handle(req, ip, own_ip).await {
             Ok(res) => res,
             Err(Fail::Abort) => return Err("соединение разорвано"),
             Err(Fail::Http(status, message)) => {
@@ -894,8 +919,9 @@ impl App {
             };
             let _ = socket2::SockRef::from(&socket).set_tcp_keepalive(&keepalive);
             let _ = socket.set_nodelay(true);
+            let own_ip = socket.local_addr().map_or(address.ip(), |a| a.ip().to_canonical());
             let app = self.clone();
-            let service = hyper::service::service_fn(move |req| app.clone().respond(req, address.ip()));
+            let service = hyper::service::service_fn(move |req| app.clone().respond(req, address.ip(), own_ip));
             tokio::spawn(async move {
                 // Ошибка здесь — обрыв соединения, его уже обработали стражи передач и вкладок.
                 let _ = hyper::server::conn::http1::Builder::new().timer(TokioTimer::new()).serve_connection(TokioIo::new(socket), service).await;

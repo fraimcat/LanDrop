@@ -319,6 +319,7 @@ const isStarting = (t) => t.status === 'offered' && Date.now() - (starting.get(t
 // Больше двух сразу нельзя: загрузки заняли бы все соединения браузера с сервером.
 // iPhone и iPad (он называет себя Mac) спрашивают о каждой загрузке, поэтому там по одной.
 const AT_ONCE = /iPhone|iPad/.test(userAgent) || (userAgent.includes('Mac') && navigator.maxTouchPoints > 1) ? 1 : 2;
+const FROM_HOME_SCREEN = AT_ONCE === 1 && navigator.standalone === true; // только iPhone и iPad
 
 function startDownloads() {
   const incoming = state.transfers.filter((t) => t.incoming);
@@ -338,6 +339,13 @@ function startDownloads() {
 }
 
 function accept(id) {
+  // На странице с экрана «Домой» iPhone показывает файл поверх неё без кнопки «Назад», поэтому там — отдельное окно.
+  if (FROM_HOME_SCREEN) {
+    starting.set(id, Date.now());
+    window.open(`/api/transfers/${id}/window`);
+    render();
+    return;
+  }
   queue.add(id);
   startDownloads();
   render();
@@ -614,7 +622,7 @@ function render() {
     }
   }
   state.transfers.forEach(renderTransfer);
-  $('accept-all').hidden = $('offers').children.length < 2;
+  $('accept-all').hidden = FROM_HOME_SCREEN || $('offers').children.length < 2; // окно открывается только по нажатию, на каждый файл своё
   $('offers-section').hidden = !$('offers').children.length;
   $('transfers-section').hidden = !$('transfers').children.length;
   $('animation-switch').hidden = !$('transfers').querySelector('[data-view="running"]');
