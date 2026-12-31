@@ -666,7 +666,10 @@ function drawOff() {
   }
 }
 
-function showOff() {
+// Пока ответа ещё нет, сразу после открытия, LanDrop может быть и включён.
+function showOff(connecting) {
+  $('off').classList.toggle('on', connecting);
+  setText($('off').querySelector('h1'), connecting ? 'Подключаюсь…' : 'LanDrop не запущен');
   if (!$('off').hidden) return;
   $('off').hidden = false;
   drawOff();
@@ -675,22 +678,23 @@ function showOff() {
 
 // Страница могла открыться из памяти: ждём сам LanDrop, а если он обновился или по этому адресу уже не он, берём новую.
 async function start() {
-  const slow = setTimeout(showOff, 1500); // в чужой сети ответа можно ждать минуту
+  // Выключенный LanDrop телефон ищет в сети несколько секунд, а в чужой сети и минуту: пустой экран выглядел бы зависшим.
+  const timers = [setTimeout(showOff, 200, true), setTimeout(showOff, 1500, false)];
   let page;
   while (page === undefined) {
     try {
       page = await (await fetch('/?now', { cache: 'no-store', signal: AbortSignal.timeout?.(5000) })).text();
     } catch {
-      showOff();
+      timers.forEach(clearTimeout);
+      showOff(false);
       await pause(1500);
     }
   }
-  clearTimeout(slow);
+  timers.forEach(clearTimeout);
   if (!page.includes(version)) { location.reload(); return; }
-  if (!$('off').hidden) {
+  if (!$('off').hidden && !$('off').classList.contains('on')) {
     litAt = performance.now();
-    $('off').classList.add('on');
-    $('off').querySelector('h1').textContent = 'Подключаюсь…';
+    showOff(true);
     await pause(animation.checked ? 1000 : 0);
   }
   enter();
