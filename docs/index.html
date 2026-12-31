@@ -207,9 +207,16 @@ footer a { padding-block: 0.625rem; }
   .net, .offline { grid-template-columns: minmax(0, 1fr); }
   .offline { padding: 1.75rem; }
   .offline p { min-height: 4.5em; }
-  .demo { grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 4.5rem; }
-  .laptop { width: 90%; }
-  .phone { width: 13.5rem; }
+  /* Устройства рядом и мелкие: вместо подписей снимок, проценты и стрелка на кнопке */
+  .demo { grid-template-columns: minmax(0, 1fr) 6rem; gap: 1.75rem; }
+  .demo :is(strong, span), .phone > div { display: none; }
+  .laptop .percent { margin: 0; font-size: 11cqw; }
+  .phone { grid-template-rows: auto 1fr auto; gap: 0.5rem; padding: 0.5rem; border-width: 0.25rem; border-radius: 1.375rem; }
+  .phone::before { width: 2rem; height: 0.5rem; }
+  .phone .photo { align-self: center; }
+  .phone button { border-radius: 0.875rem; font-size: 0; }
+  .phone button::before { content: "↻"; font-size: 1.5rem; line-height: 1; }
+  .phone button:disabled::before { content: "↓"; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .button { transition: none; } }
 </style>
@@ -443,7 +450,6 @@ footer a { padding-block: 0.625rem; }
     const area = flight.getBoundingClientRect();
     const from = sent.getBoundingClientRect();
     const to = received.getBoundingClientRect();
-    const down = to.top > from.bottom;
     const ratio = Math.min(2, devicePixelRatio);
     flight.width = area.width * ratio;
     flight.height = area.height * ratio;
@@ -465,9 +471,9 @@ footer a { padding-block: 0.625rem; }
       }
       const eased = way * way * (3 - 2 * way);
       const size = (from.width + (to.width - from.width) * eased) / WIDE;
-      const drift = Math.sin(way * Math.PI) * swing * 130;
-      const left = from.left + (to.left - from.left) * eased + x * size + (down ? drift : 0);
-      const top = from.top + (to.top - from.top) * eased + y * size + (down ? 0 : drift);
+      const drift = Math.sin(way * Math.PI) * swing * from.width * 0.4;
+      const left = from.left + (to.left - from.left) * eased + x * size;
+      const top = from.top + (to.top - from.top) * eased + y * size + drift;
       air.fillRect(left, top, size + 0.5, size + 0.5);
     }
     $('percent').textContent = `${Math.floor(landed / cells.length * 100)}%`;
@@ -584,26 +590,46 @@ footer a { padding-block: 0.625rem; }
     context.imageSmoothingEnabled = false;
     context.drawImage(sent, ...[[0, 8, 28, 21], [20, 10, 28, 21], [0, 0, 48, 36]][i], 0, 0, WIDE, HIGH);
   });
-  function drawStream(share) {
-    const canvas = $('stream');
-    const columns = canvas.width = Math.ceil(canvas.clientWidth / 7);
-    const lines = canvas.height = Math.ceil(canvas.clientHeight / 7);
-    const context = canvas.getContext('2d');
-    for (let i = 0; i < columns * 5; i += 1) {
-      const x = Math.floor(((noise(i, 1) + share * (0.4 + noise(i, 2) * 0.5)) % 1) * columns);
-      const spread = (noise(i, 3) + noise(i, 4) - 1) * 0.3; // к середине полосы клеток больше
-      context.fillStyle = sunset(noise(i, 5) * 20 + 14, (0.5 + spread * 1.6) * 21);
-      context.fillRect(x, Math.floor((0.5 + spread) * lines), 1, 1);
+  // Поток течёт сам, но только пока карточка на экране
+  const stream = $('stream');
+  const drops = Array.from({ length: 700 }, (_, i) => {
+    const spread = (noise(i, 3) + noise(i, 4) - 1) * 0.3; // к середине полосы клеток больше
+    return { from: noise(i, 1), speed: 0.4 + noise(i, 2) * 0.5, height: 0.5 + spread, color: sunset(noise(i, 5) * 20 + 14, (0.5 + spread * 1.6) * 21) };
+  });
+  let streaming = false;
+  function drawStream(now) {
+    const ratio = Math.min(2, devicePixelRatio);
+    const width = Math.round(stream.clientWidth * ratio);
+    const height = Math.round(stream.clientHeight * ratio);
+    if (stream.width !== width) stream.width = width;
+    if (stream.height !== height) stream.height = height;
+    const cell = 7 * ratio;
+    const context = stream.getContext('2d');
+    context.clearRect(0, 0, width, height);
+    for (const { from, speed, height: level, color } of drops.slice(0, Math.ceil(width / cell) * 5)) {
+      context.fillStyle = color;
+      context.fillRect((from + now / 5000 * speed) % 1 * (width + cell) - cell, Math.floor(level * height / cell) * cell, cell, cell);
     }
   }
+  function flow(now) {
+    if (!streaming) return;
+    drawStream(now);
+    requestAnimationFrame(flow);
+  }
+  const streamSeen = new IntersectionObserver((entries) => {
+    const visible = entries.at(-1).isIntersecting;
+    if (visible === streaming) return;
+    streaming = visible;
+    if (visible) requestAnimationFrame(flow);
+  });
+  if (!still) streamSeen.observe(stream);
   function revealTiles() {
-    tiles.forEach((item, i) => {
+    tiles.forEach((item) => {
       const share = still ? 1 : clamp((innerHeight - item.getBoundingClientRect().top) / (innerHeight * 0.6));
       if (share === item.share) return;
       item.share = share;
       item.style.setProperty('--in', share);
       item.classList.toggle('shown', share > 0.6);
-      if (!i) drawStream(share);
       if (item.contains($('cut'))) fillPin($('cut'), share * 0.62);
     });
   }
@@ -679,6 +705,7 @@ footer a { padding-block: 0.625rem; }
     pose();
     tiles.forEach((item) => { item.share = undefined; }); // рисунки зависят от ширины
     revealTiles();
+    drawStream(performance.now());
   }
 
   // На телефоне остаётся ссылка на раздел: приложение ставят на компьютер
