@@ -224,6 +224,13 @@ fn clean_path(path: &str) -> String {
 
 fn or(text: String, default: &str) -> String { if text.is_empty() { default.into() } else { text } }
 
+/// Второй «iPhone» становится «iPhone 2»: иначе в списке их не различить.
+fn free_name(devices: &[Device], name: String) -> String {
+    let free = |name: &String| devices.iter().all(|d| d.name != *name);
+    if free(&name) { return name }
+    (2..).map(|n| format!("{name} {n}")).find(free).unwrap()
+}
+
 fn content_disposition(name: &str) -> String {
     let ascii: String = name.chars().map(|c| if matches!(c, ' '..='~') && !matches!(c, '"' | '\\' | '%') { c } else { '_' }).collect();
     let utf8: String = name.bytes().map(|b| match b {
@@ -683,7 +690,8 @@ impl App {
         }
         let secret = random_id();
         let cookie = session(&secret);
-        state.devices.push(Device { secret, id: random_id(), name: or(clean(body["name"].as_str().unwrap_or_default(), 40), "Устройство"), tabs: HashMap::new(), seen: Some(unix_now()) });
+        let name = free_name(&state.devices, or(clean(body["name"].as_str().unwrap_or_default(), 40), "Устройство"));
+        state.devices.push(Device { secret, id: random_id(), name, tabs: HashMap::new(), seen: Some(unix_now()) });
         self.save(&state);
         drop(state);
         if by_token.is_some() { (self.on_token_used)(self) }

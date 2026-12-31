@@ -485,6 +485,19 @@ async fn rename_reaches_everyone_without_control_characters() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn same_names_get_numbers() {
+    let server = start(|_| {}).await;
+    server.app.add_host("Linux");
+    let mut names = Vec::new();
+    for name in ["Linux", "iPhone", "iPhone", "iPhone"] {
+        let device = server.join(name).await;
+        device.until(|s| s["me"]["name"].is_string()).await;
+        names.push(device.state.borrow()["me"]["name"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(names, ["Linux 2", "iPhone", "iPhone 2", "iPhone 3"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn wrong_pin_locks_even_the_right_one() {
     let server = start(|_| {}).await;
     let wrong = if server.app.pin == "000000" { "000001" } else { "000000" };
