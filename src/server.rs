@@ -247,6 +247,8 @@ fn full(body: impl Into<Bytes>) -> Body { Full::new(body.into()).map_err(|e: Inf
 
 const CLIENT: &[u8] = include_bytes!("../public/client.js");
 const STYLE: &[u8] = include_bytes!("../public/style.css");
+/// Видна в окне загрузки на iPhone, пока файл не скачается целиком.
+const WINDOW: &str = include_str!("../public/window.html");
 const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
 static PAGE: LazyLock<String> = LazyLock::new(|| {
     let page = include_str!("../public/index.html");
@@ -822,7 +824,7 @@ impl App {
             let valid = self.lock().transfers.iter().any(|t| t.id == id && t.key.as_deref() == Some(key));
             match (&method, action) {
                 // Сначала страница: в пустом окне загрузка у iPhone не начинается.
-                (&Method::GET, "open") if valid => return Ok(reply(StatusCode::OK, "text/html; charset=utf-8", full("<!doctype html><title>LanDrop</title><meta http-equiv=\"refresh\" content=\"0;url=download\">"))),
+                (&Method::GET, "open") if valid => return Ok(reply(StatusCode::OK, "text/html; charset=utf-8", full(WINDOW))),
                 (&Method::GET, "download") if valid => return self.download(id.to_owned()).await,
                 _ => {}
             }
