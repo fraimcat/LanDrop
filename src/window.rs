@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::accesskit::Role;
-use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Side, Sizing, Spring, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Side, Sizing, Spring, Style, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
@@ -250,11 +250,15 @@ impl Screen {
             } else { ui.flow().w_fill().gap(8).children(|ui| for device in &view.devices {
                 ui.key(&device.id, |ui| {
                     let mut on = self.selected.ids.contains(&device.id);
-                    let chosen = on;
-                    if ui.toggle(&mut on, &device.name).outline().large().when(chosen, |chip| chip.icon(IconName::Check)).changed() {
-                        self.selected.set(&device.id, on, &view.devices);
-                        self.error.clear();
-                    }
+                    ui.stack().children(|ui| {
+                        if ui.toggle(&mut on, &device.name).outline().large().changed() {
+                            self.selected.set(&device.id, on, &view.devices);
+                            self.error.clear();
+                        }
+                        // Поверх, а не вокруг: иначе плашка росла бы при выборе и сдвигала соседние.
+                        let radius = ui.theme().radius;
+                        if on { ui.row().style(Style::row().absolute().inset(0).rounded(radius).border(2, LIME)).children(|_| {}) }
+                    });
                 });
             }) };
             let to: Vec<String> = view.devices.iter().filter(|d| self.selected.ids.contains(&d.id)).map(|d| d.id.clone()).collect();

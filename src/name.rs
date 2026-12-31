@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use if_addrs::IfAddr;
 use mdns_sd::{DaemonEvent, IfKind, RRType, ServiceDaemon, ServiceEvent, ServiceInfo};
-use socket2::{Domain, Socket, Type};
+use socket2::{Domain, SockRef, Socket, Type};
 
 const SERVICE: &str = "_landrop._tcp.local.";
 const HOST: &str = "landrop.local.";
@@ -90,7 +90,9 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
 }
 
 /// Отвечает лично тому, кто об этом просит, как iPhone. Библиотека отвечает только всей сети сразу, а такие ответы Wi-Fi теряет,
-/// и телефон находил LanDrop не с первого раза. Работает, пока жив тот, кто держит ours.
+/// и телефон находил LanDrop не с первого раза. По той же причине первые секунды повторяет, что LanDrop появился: библиотека
+/// говорит это дважды, а кто пропустил, спросит снова не скоро: паузы между вопросами растут до минуты.
+/// Работает, пока жив тот, кто держит ours.
 fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
     const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
@@ -100,8 +102,10 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
     socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 5353)).into())?;
     let socket = UdpSocket::from(socket);
     socket.set_ttl(255)?; // с другим ответ не примут
-    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    socket.set_multicast_ttl_v4(255)?;
+    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
     let (mut packet, mut networks, mut checked) = ([0; 9000], Vec::new(), None::<Instant>);
+    let (mut told, mut last) = (0, Instant::now());
     while let Some(ours) = ours.upgrade() {
         // Wi-Fi могли сменить; повторный вход в ту же группу просто вернёт ошибку.
         if checked.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
@@ -109,6 +113,14 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
             networks = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
                 .filter_map(|i| match i.addr { IfAddr::V4(a) if !a.is_loopback() => Some((a.ip, a.netmask)), _ => None }).collect();
             for (ip, _) in &networks { let _ = socket.join_multicast_v4(&GROUP, ip); }
+        }
+        if !ours.load(Ordering::Relaxed) {
+            (told, last) = (0, Instant::now()); // первое объявление через секунду: до этого имя ещё проверяется
+        } else if told < 10 && last.elapsed() >= Duration::from_secs(1) {
+            (told, last) = (told + 1, Instant::now());
+            for (ip, _) in &networks {
+                if SockRef::from(&socket).set_multicast_if_v4(ip).is_ok() { let _ = socket.send_to(&answer(*ip), (GROUP, 5353)); }
+            }
         }
         let Ok((len, SocketAddr::V4(from))) = socket.recv_from(&mut packet) else {
             thread::sleep(Duration::from_millis(10)); // ошибка сети может повторяться без ожидания

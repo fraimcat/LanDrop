@@ -1555,7 +1555,7 @@ dependencies = [
 
 [[package]]
 name = "landrop"
-version = "1.4.18"
+version = "1.4.19"
 dependencies = [
  "arboard",
  "base64 0.22.1",

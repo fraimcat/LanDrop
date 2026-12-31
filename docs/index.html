@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LanDrop: файлы между устройствами по Wi-Fi</title>
-<meta name="description" content="Передача файлов, папок, текста и ссылок между устройствами в одной локальной сети. Приложение нужно только на компьютере, телефону хватает браузера.">
+<meta name="description" content="Отправляйте файлы, папки и ссылки с телефона на компьютер и обратно по своему Wi-Fi. На телефон ничего ставить не нужно.">
 <meta property="og:title" content="LanDrop">
-<meta property="og:description" content="Файлы, папки, текст и ссылки между устройствами в одной локальной сети.">
+<meta property="og:description" content="Отправляйте файлы с телефона на компьютер и обратно по своему Wi-Fi.">
 <link rel="icon" href="icon.png">
 <style>
 /* Цвета и узоры те же, что в public/style.css и public/client.js */
@@ -46,6 +46,10 @@ canvas { display: block; image-rendering: pixelated; }
 .get { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 0.5rem 1.75rem; }
 .get a:last-child { padding-block: 0.625rem; font-weight: 600; }
 
+/* Закат за устройствами */
+.hero > .dusk { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hero > :is(.brand, .copy) { position: relative; }
+
 /* Живой пример: снимок перелетает с ноутбука на телефон по клеткам */
 .demo { position: relative; align-self: center; display: grid; grid-template-columns: minmax(0, max(28rem, 68vh)) clamp(11rem, 24vh, 15rem); align-items: end; justify-content: center; gap: clamp(3rem, 10vw, 9rem); }
 .demo canvas { width: 100%; }
@@ -60,11 +64,11 @@ canvas { display: block; image-rendering: pixelated; }
 .laptop .percent { margin-top: 3cqw; font-size: 9cqw; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.05em; line-height: 1; }
 .phone { display: grid; grid-template-rows: auto auto 1fr auto; gap: 0.875rem; aspect-ratio: 9 / 17.5; padding: 0.875rem; border: 0.4rem solid #2b2b31; border-radius: 2.5rem; background: #131316; box-shadow: 0 0 0 1px #4a4a54; font-size: 0.875rem; line-height: 1.4; }
 .phone::before { content: ""; justify-self: center; width: 4.25rem; height: 1.125rem; border-radius: 1rem; background: #000; }
-.phone button { min-height: 2.75rem; border: 0; border-radius: 1.125rem; background: var(--go); color: var(--on-go); font: inherit; font-weight: 600; cursor: pointer; }
+.phone button { min-height: 2.75rem; border: 0; border-radius: 1.125rem; background: #36363e; color: #f5f5f6; font: inherit; font-weight: 600; cursor: pointer; }
 .phone button:disabled { background: #2b2b31; color: #a3a3ad; cursor: default; }
 .chips { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.chips span { padding: 0.4rem 1rem; border-radius: 2rem; background: #2b2b31; font-weight: 600; }
-.chips .on { background: #f5f5f6; color: #111114; }
+.chips span { padding: 0.4rem 1rem; border: 1px solid rgb(128 128 140 / 0.5); border-radius: 2rem; color: #a3a3ad; font-weight: 600; }
+.chips .on { background: #2b2b31; border-color: var(--go); box-shadow: inset 0 0 0 1px var(--go); color: #f5f5f6; }
 @media (prefers-reduced-motion: no-preference) {
   .copy > *, .laptop, .phone { animation: rise 1.1s cubic-bezier(0.16, 1, 0.3, 1) backwards; }
   .copy > p { animation-delay: 0.05s; }
@@ -76,77 +80,58 @@ canvas { display: block; image-rendering: pixelated; }
 
 /* Шаги */
 .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2.5rem; margin-top: 3rem; }
-.steps li { display: grid; grid-template-rows: 14rem auto auto; align-content: start; gap: 0.625rem; }
+.steps li { display: grid; grid-template-rows: 23rem auto auto; align-content: start; gap: 0.625rem; }
 .steps p { color: var(--soft); }
-.shot { display: grid; align-content: center; gap: 0.625rem; margin-bottom: 0.875rem; padding: 1.25rem; border-radius: 1.5rem; background: var(--track); color: #f5f5f6; font-weight: 600; }
-.pin { position: relative; display: flex; justify-content: space-around; padding: 1.1rem 0.75rem; overflow: hidden; border-radius: 1.25rem; background: var(--go); color: var(--on-go); font-size: 2.25rem; font-weight: 700; line-height: 1.2; }
-.pin span { position: relative; }
-.shot small { color: #a3a3ad; font-size: 0.9375rem; font-weight: 500; text-align: center; }
-.shot .chips { margin: 0; font-size: 1.25rem; }
-.offer { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); align-items: center; gap: 0 0.875rem; line-height: 1.3; }
-.offer canvas { grid-row: span 2; width: 3.5rem; height: 3.5rem; border-radius: 0.875rem; }
-.offer small { text-align: left; }
-.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-top: 0.25rem; text-align: center; }
-.pair span { padding: 0.6rem; border-radius: 0.875rem; background: #36363e; }
-.pair span:first-child { background: var(--go); color: var(--on-go); }
-
-/* Те же шаги, закреплённые на экране: сценой управляет прокрутка. Класс ставит скрипт */
-.finale { display: none; }
-.story { height: 560vh; height: 560svh; padding-block: 0; }
-.story .stage { position: sticky; top: 0; display: grid; grid-template-rows: auto 1fr; height: 100vh; height: 100svh; padding-block: clamp(2rem, 7vh, 5rem) 2rem; }
-.story .steps { position: relative; display: block; margin: 0; }
-.story li { position: absolute; inset: 0; grid-template: "shot" "title" "text" / minmax(0, 1fr); align-content: center; will-change: transform, opacity; }
-.story .shot { grid-area: shot; min-height: 14rem; box-shadow: 0 1.5rem 3rem rgb(0 0 0 / 0.25); }
-.story h3 { grid-area: title; font-size: clamp(1.75rem, 4vw, 3.25rem); letter-spacing: -0.04em; line-height: 1.05; }
-.story li p { grid-area: text; max-width: 28rem; font-size: clamp(1.125rem, 1.7vw, 1.375rem); }
-.story .pin { background: #36363e; }
-.story .pair span { transition: transform 0.2s; }
-.story .pressed { transform: scale(0.92); }
-.story .finale { position: absolute; inset: 0 calc(50% - 50vw); display: grid; align-content: start; gap: 0.75rem; padding: 11vh 1.25rem 0; background: var(--night); color: #fff; font-size: clamp(1.1875rem, 1.8vw, 1.625rem); font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; text-shadow: 0 0 1.25rem rgb(20 12 40 / 0.7); }
-.finale > p { position: relative; }
-.finale .percent { font-size: clamp(3.5rem, 8vw, 7rem); font-weight: 700; letter-spacing: -0.055em; line-height: 1; }
-@media (min-width: 60.01rem) {
-  .story li { grid-template: "title shot" auto "text shot" auto / minmax(0, 1fr) minmax(0, 1.15fr); column-gap: 5rem; }
-  .story h3 { align-self: end; }
-  .story .shot { margin: 0; zoom: 1.6; }
-}
+/* Размеры, скругления и цвета как в окне приложения, src/window.rs */
+.shot { display: grid; align-content: center; gap: 0.75rem; margin-bottom: 0.875rem; padding: 1.25rem; overflow: hidden; border-radius: 1.5rem; background: var(--track); color: #f5f5f6; font-size: 0.9375rem; line-height: 1.35; }
+.shot b { font-weight: 600; }
+.shot small { color: #a3a3ad; font-size: 0.8125rem; }
+.shot .chips span { padding: 0.5rem 0.875rem; border-radius: 0.875rem; font-weight: 500; }
+.row { display: flex; gap: 0.5rem; }
+.row span { padding: 0.5625rem 0.875rem; border-radius: 0.875rem; background: #36363e; font-weight: 500; text-align: center; }
+.row .go { flex: 1; background: var(--go); color: var(--on-go); }
+.offer + .row span { flex: 1; }
+.row .off { align-self: stretch; display: grid; align-items: center; color: #85858f; }
+.row .field { flex: 1; min-height: 3.5rem; border: 1px solid #3a3a42; background: #26262c; color: #a3a3ad; font-weight: 400; text-align: left; }
+.offer { display: grid; grid-template-columns: 4rem minmax(0, 1fr); align-content: center; gap: 0.125rem 0.875rem; }
+.offer canvas { grid-row: span 2; width: 4rem; height: 4rem; border-radius: 0.96rem; }
+.offer b { align-self: end; }
+.shot.join { grid-template-rows: auto 1fr; align-content: stretch; justify-items: center; gap: 0; padding: 0; text-align: center; }
+.scan { display: grid; justify-items: center; gap: 0.625rem; padding-top: 1.25rem; }
+.scan svg { width: 8.75rem; border-radius: 0.9rem; background: #fff; }
+.tide { position: relative; align-self: stretch; justify-self: stretch; display: grid; align-content: end; padding: 2.75rem 1rem 0.875rem; color: var(--on-go); }
+.tide > :not(canvas) { position: relative; }
+.tide strong { font-size: 2.75rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: 0.12em; line-height: 1.1; text-indent: 0.12em; }
 
 /* Ролик */
 .film { padding-top: 0; }
 video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 1.5rem; background: var(--track); }
 
-/* Возможности. --in от 0 до 1: насколько карточка въехала на экран, ставит скрипт */
+/* Возможности */
 .tiles { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 1rem; margin-top: 3rem; }
-.tiles li { --in: 1; grid-column: span 2; display: grid; grid-template-rows: 15rem auto 1fr; gap: 0.625rem; padding: 0 1.75rem 1.75rem; overflow: hidden; border-radius: 1.75rem; background: #17171b; color: #f5f5f6; }
-.tiles .wide { grid-column: span 3; }
+.tiles li { grid-column: span 2; display: grid; grid-template-rows: 15rem auto 1fr; gap: 0.625rem; padding: 0 1.75rem 1.75rem; overflow: hidden; border-radius: 1.75rem; background: #17171b; color: #f5f5f6; }
+.also { max-width: 46rem; margin-top: 1.75rem; color: var(--soft); font-size: 1.1875rem; text-wrap: pretty; }
 .tiles h3 { font-size: 1.75rem; }
 .tiles li > p { max-width: 27rem; color: #b9b9c2; }
 .art { position: relative; display: grid; place-items: center; margin-inline: -1.75rem; font-size: 0.9375rem; font-weight: 600; }
 .stream { display: flex; align-items: center; justify-content: space-between; padding-inline: 1.75rem; }
 .stream > :not(canvas) { position: relative; }
-.stream span { padding: 0.5rem 1rem; border-radius: 2rem; background: #f5f5f6; color: #111114; }
+.stream span { padding: 0.5rem 0.875rem; border: 1px solid rgb(128 128 140 / 0.5); border-radius: 0.875rem; background: #2b2b31; }
+.stream img + span { border-color: var(--go); box-shadow: inset 0 0 0 1px var(--go); }
 .stream img { width: 7rem; height: 7rem; }
 .folder { position: relative; width: 13rem; height: 8.5rem; margin-top: 3.5rem; border-radius: 0.375rem 1rem 1rem; background: #8fb63d; }
 .folder::before { content: ""; position: absolute; top: -0.875rem; left: 0; width: 5.5rem; height: 1.5rem; border-radius: 0.75rem 0.75rem 0 0; background: inherit; }
 .folder::after { content: "Фото с дачи"; position: absolute; inset: 2.25rem 0 0; display: grid; align-items: end; padding: 0.875rem 1.125rem; border-radius: 1rem; background: var(--go); color: var(--on-go); }
-.folder canvas { position: absolute; top: -2.75rem; left: 3.25rem; width: 6.5rem; border-radius: 0.375rem; box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 0.4); transform: translate(calc(var(--side) * var(--in) * 3.25rem), calc((1 - var(--in)) * 4.5rem)) rotate(calc(var(--side) * var(--in) * 11deg)); }
-.note, .menu, .known { width: min(17rem, 84%); border-radius: 1.25rem; background: #26262c; }
-.note { display: grid; justify-items: start; gap: 0.75rem; padding: 1.125rem; transform: translateY(calc((1 - var(--in)) * 3rem)); }
-.note small { color: #a3a3ad; font-size: 0.875rem; font-weight: 500; }
-.note b { padding: 0.5rem 1rem; border-radius: 0.875rem; background: var(--go); color: var(--on-go); font-weight: 600; }
-.menu { padding: 0.5rem; border-radius: 1rem; font-weight: 500; }
+.folder canvas { position: absolute; top: -2.75rem; left: 3.25rem; width: 6.5rem; border-radius: 0.375rem; box-shadow: 0 0.25rem 0.75rem rgb(0 0 0 / 0.4); transform: translate(calc(var(--side) * 3.25rem)) rotate(calc(var(--side) * 11deg)); }
+.menu { width: min(17rem, 84%); padding: 0.5rem; border-radius: 1rem; background: #26262c; font-weight: 500; }
 .menu span { display: block; padding: 0.5rem 0.75rem; border-radius: 0.625rem; }
-.shown .menu .on { background: var(--go); color: var(--on-go); }
-.known { padding: 0.375rem 1.125rem; }
-.known span { display: flex; align-items: center; gap: 0.75rem; padding-block: 0.75rem; }
-.known span + span { border-top: 1px solid #3a3a42; }
-.known span::before { content: "✓"; display: grid; place-items: center; width: 1.75rem; height: 1.75rem; border-radius: 50%; background: var(--go); color: var(--on-go); transform: scale(var(--in)); }
+.menu .on { box-shadow: inset 0 0 0 2px var(--go); }
 
 /* Сеть и вопросы */
-.net { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 1rem; color: #f5f5f6; }
+.net { color: #f5f5f6; }
 .net > div { border-radius: 1.75rem; background: #17171b; }
 .net p { color: #b9b9c2; }
-.offline { grid-row: span 2; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 2rem; padding: 2rem; }
+.offline { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: 2rem; padding: clamp(1.75rem, 4vw, 3.5rem); }
 .net .offline { background: #1c1838; }
 .offline h2 { margin-bottom: 1.5rem; font-size: clamp(2rem, 3.2vw, 2.75rem); }
 .offline p { min-height: 6em; margin-top: 0.75rem; color: #c3bfdc; }
@@ -160,25 +145,21 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 1.5rem
 .wires canvas { width: 100%; }
 .wires span { position: absolute; top: 6%; left: 61%; color: #c3bfdc; }
 .wires span + span { top: 28%; left: 5%; padding-inline: 0.5rem; background: #1c1838; color: var(--go); transform: translateY(-20%); }
-.fact { display: grid; align-content: space-between; gap: 1.25rem; padding: 1.75rem; }
-.fact h3 { margin-bottom: 0.5rem; }
-.fact b { justify-self: start; padding: 0.375rem 1rem; border-radius: 0.875rem; background: var(--go); color: var(--on-go); font-size: 1.25rem; letter-spacing: 0.2em; }
-.fact .warn { background: #ffc46e; color: #2b1a05; letter-spacing: 0; }
-.tiles .phone-help { grid-column: 1 / -1; grid-template: "title checks" auto "address checks" 1fr / minmax(0, 1fr) minmax(0, 1fr); gap: 2rem 4rem; padding: clamp(1.75rem, 4vw, 3rem); }
-.phone-help h3 { max-width: 24rem; font-size: clamp(1.75rem, 3.4vw, 2.75rem); letter-spacing: -0.04em; line-height: 1.05; }
-.address { display: grid; grid-template-columns: max-content max-content minmax(max-content, 7rem); align-self: end; justify-content: start; font-size: clamp(1.125rem, 2.6vw, 2.125rem); font-weight: 700; letter-spacing: -0.03em; line-height: 1.3; }
-.address span { padding-right: 0.15em; }
-.address span:nth-child(2) { color: var(--go); }
-.address small { display: block; width: 0; min-width: 100%; margin-top: 0.75rem; padding: 0.625rem 0.75rem 0 0; border-top: 2px solid; color: #b9b9c2; font-size: 0.875rem; font-weight: 500; letter-spacing: 0; }
-.phone-help dl { grid-area: checks; display: grid; gap: 1.125rem; margin: 0; }
-.phone-help dt { font-weight: 600; }
-.phone-help dd { margin: 0; color: #b9b9c2; }
-.menu s { color: #a3a3ad; }
-.cut { position: relative; width: 100%; height: 2.25rem; overflow: hidden; border-radius: 0.75rem; background: #3a3a42; }
 
+
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); gap: 1rem 3rem; margin-top: 1.75rem; color: var(--soft); }
+.facts strong { color: var(--ink); }
+/* Продолжает тёмный блок загрузки, поэтому без своего отступа сверху */
+#help { --ink: #f5f5f6; --soft: #b9b9c2; margin-top: -1px; padding-top: 0; background: var(--night); color: var(--ink); }
+.faq { margin-top: 2rem; border-top: 1px solid rgb(128 128 140 / 0.35); }
+.faq details { border-bottom: 1px solid rgb(128 128 140 / 0.35); }
+.faq summary { padding-block: 1.25rem; font-size: 1.25rem; font-weight: 600; letter-spacing: -0.02em; cursor: pointer; }
+.faq p { max-width: 46rem; padding-bottom: 1.25rem; color: var(--soft); }
+.faq b { color: var(--ink); overflow-wrap: anywhere; }
 
 /* Скачать */
 .download { background: var(--night); color: #f5f5f6; text-align: center; }
+@media (prefers-color-scheme: dark) { .download { padding-top: 0; } }
 .download > img { width: 7rem; height: 7rem; }
 .download h2 { margin-top: 1.5rem; font-size: clamp(2.5rem, 6vw, 5rem); letter-spacing: -0.055em; }
 .systems { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1rem; margin-top: clamp(2.5rem, 5vw, 4rem); text-align: left; }
@@ -187,7 +168,7 @@ video { display: block; width: 100%; aspect-ratio: 16 / 9; border-radius: 1.5rem
 .systems p { color: #b9b9c2; font-size: 1rem; }
 .systems .button { width: 100%; margin-block: 0.75rem; }
 .systems .other { background: #2f2f36; color: #f5f5f6; }
-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 2rem; background: var(--night); color: #b9b9c2; }
+footer { margin-top: -1px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 2rem; background: var(--night); color: #b9b9c2; }
 footer.band { padding-block: 1.5rem 2.5rem; }
 footer a { padding-block: 0.625rem; }
 
@@ -196,15 +177,13 @@ footer a { padding-block: 0.625rem; }
 
   .steps li { grid-template-rows: auto; }
   .shot { min-height: 12rem; }
-  .tiles li, .tiles .wide { grid-column: span 3; }
+  .shot.join { min-height: 23rem; }
+  .tiles li { grid-column: span 3; }
   .tiles li:last-child { grid-column: 1 / -1; }
-  .net { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .offline { grid-column: 1 / -1; }
-  .tiles .phone-help { grid-template: "title" "address" "checks" / minmax(0, 1fr); }
 }
 @media (max-width: 40rem) {
-  .tiles li, .tiles .wide { grid-column: 1 / -1; }
-  .net, .offline { grid-template-columns: minmax(0, 1fr); }
+  .tiles li { grid-column: 1 / -1; }
+  .offline { grid-template-columns: minmax(0, 1fr); }
   .offline { padding: 1.75rem; }
   .offline p { min-height: 4.5em; }
   /* Устройства рядом и мелкие: вместо подписей снимок, проценты и стрелка на кнопке */
@@ -224,10 +203,11 @@ footer a { padding-block: 0.625rem; }
 <body>
 
 <header class="hero band">
+  <canvas class="dusk" id="dusk" aria-hidden="true"></canvas>
   <a class="brand" href="#"><img src="icon.png" alt="">LanDrop</a>
   <div class="copy">
-    <h1>Файлы по&nbsp;вашему Wi&#8209;Fi</h1>
-    <p>Фото, видео и&nbsp;папки между телефоном и&nbsp;компьютером. Приложение ставится только на&nbsp;компьютер, остальным хватает браузера.</p>
+    <h1>С&nbsp;компьютера на&nbsp;телефон</h1>
+    <p>И&nbsp;обратно. Фото, видео и&nbsp;целые папки по&nbsp;вашему Wi&#8209;Fi, без проводов и&nbsp;облака. На&nbsp;телефон ничего ставить не&nbsp;нужно.</p>
     <div class="get">
       <a class="button" id="get" href="#download">Скачать LanDrop</a>
       <a href="#download">Mac, Windows и Linux</a>
@@ -252,40 +232,36 @@ footer a { padding-block: 0.625rem; }
 
 <main>
   <section class="band" id="how">
-    <div class="stage">
-    <h2>От установки до первого файла три шага</h2>
+    <h2>Как это работает</h2>
     <ol class="steps">
       <li>
-        <div class="shot" aria-hidden="true">
-          <div class="pin"><canvas class="texture"></canvas><span>4</span><span>2</span><span>1</span><span>9</span><span>0</span><span>7</span></div>
-          <small>http://landrop.local:8000</small>
+        <div class="shot join" aria-hidden="true">
+          <div class="scan"><svg viewBox="-3 -3 35 35" shape-rendering="crispEdges"><path d="M0 0h7v1H0zM8 0h1v1H8zM15 0h2v1H15zM18 0h3v1H18zM22 0h7v1H22zM0 1h1v1H0zM6 1h1v1H6zM8 1h1v1H8zM10 1h2v1H10zM14 1h2v1H14zM22 1h1v1H22zM28 1h1v1H28zM0 2h1v1H0zM2 2h3v1H2zM6 2h1v1H6zM9 2h1v1H9zM13 2h3v1H13zM19 2h2v1H19zM22 2h1v1H22zM24 2h3v1H24zM28 2h1v1H28zM0 3h1v1H0zM2 3h3v1H2zM6 3h1v1H6zM8 3h1v1H8zM10 3h1v1H10zM17 3h2v1H17zM20 3h1v1H20zM22 3h1v1H22zM24 3h3v1H24zM28 3h1v1H28zM0 4h1v1H0zM2 4h3v1H2zM6 4h1v1H6zM9 4h2v1H9zM13 4h1v1H13zM19 4h1v1H19zM22 4h1v1H22zM24 4h3v1H24zM28 4h1v1H28zM0 5h1v1H0zM6 5h1v1H6zM12 5h1v1H12zM14 5h1v1H14zM17 5h3v1H17zM22 5h1v1H22zM28 5h1v1H28zM0 6h7v1H0zM8 6h1v1H8zM10 6h1v1H10zM12 6h1v1H12zM14 6h1v1H14zM16 6h1v1H16zM18 6h1v1H18zM20 6h1v1H20zM22 6h7v1H22zM8 7h1v1H8zM10 7h1v1H10zM13 7h5v1H13zM20 7h1v1H20zM0 8h1v1H0zM2 8h2v1H2zM5 8h3v1H5zM9 8h1v1H9zM13 8h6v1H13zM22 8h1v1H22zM25 8h1v1H25zM27 8h2v1H27zM0 9h1v1H0zM4 9h1v1H4zM8 9h1v1H8zM11 9h1v1H11zM17 9h8v1H17zM28 9h1v1H28zM1 10h1v1H1zM4 10h6v1H4zM11 10h2v1H11zM14 10h1v1H14zM17 10h1v1H17zM20 10h3v1H20zM26 10h2v1H26zM0 11h2v1H0zM3 11h3v1H3zM7 11h1v1H7zM10 11h2v1H10zM13 11h2v1H13zM16 11h1v1H16zM18 11h5v1H18zM24 11h1v1H24zM28 11h1v1H28zM0 12h5v1H0zM6 12h5v1H6zM15 12h3v1H15zM20 12h1v1H20zM25 12h2v1H25zM0 13h1v1H0zM2 13h4v1H2zM8 13h1v1H8zM10 13h1v1H10zM12 13h2v1H12zM15 13h2v1H15zM19 13h1v1H19zM22 13h1v1H22zM26 13h3v1H26zM0 14h1v1H0zM3 14h1v1H3zM5 14h4v1H5zM11 14h2v1H11zM14 14h1v1H14zM17 14h4v1H17zM22 14h2v1H22zM26 14h3v1H26zM1 15h1v1H1zM4 15h2v1H4zM7 15h1v1H7zM9 15h1v1H9zM11 15h1v1H11zM13 15h1v1H13zM16 15h1v1H16zM22 15h1v1H22zM24 15h1v1H24zM27 15h1v1H27zM0 16h1v1H0zM2 16h1v1H2zM6 16h1v1H6zM9 16h2v1H9zM12 16h1v1H12zM15 16h1v1H15zM19 16h3v1H19zM23 16h3v1H23zM27 16h1v1H27zM2 17h3v1H2zM7 17h1v1H7zM9 17h3v1H9zM13 17h1v1H13zM15 17h1v1H15zM17 17h1v1H17zM20 17h1v1H20zM23 17h1v1H23zM25 17h3v1H25zM0 18h1v1H0zM3 18h1v1H3zM6 18h2v1H6zM15 18h1v1H15zM17 18h1v1H17zM20 18h2v1H20zM26 18h1v1H26zM2 19h1v1H2zM4 19h2v1H4zM11 19h1v1H11zM15 19h1v1H15zM17 19h3v1H17zM21 19h1v1H21zM23 19h1v1H23zM26 19h1v1H26zM1 20h1v1H1zM3 20h2v1H3zM6 20h1v1H6zM11 20h3v1H11zM18 20h9v1H18zM8 21h1v1H8zM10 21h5v1H10zM16 21h3v1H16zM20 21h1v1H20zM24 21h5v1H24zM0 22h7v1H0zM8 22h1v1H8zM10 22h2v1H10zM13 22h1v1H13zM17 22h4v1H17zM22 22h1v1H22zM24 22h2v1H24zM27 22h1v1H27zM0 23h1v1H0zM6 23h1v1H6zM8 23h2v1H8zM12 23h1v1H12zM20 23h1v1H20zM24 23h2v1H24zM27 23h1v1H27zM0 24h1v1H0zM2 24h3v1H2zM6 24h1v1H6zM9 24h1v1H9zM11 24h2v1H11zM14 24h2v1H14zM17 24h1v1H17zM20 24h5v1H20zM26 24h2v1H26zM0 25h1v1H0zM2 25h3v1H2zM6 25h1v1H6zM8 25h1v1H8zM10 25h1v1H10zM13 25h2v1H13zM16 25h2v1H16zM21 25h1v1H21zM24 25h2v1H24zM28 25h1v1H28zM0 26h1v1H0zM2 26h3v1H2zM6 26h1v1H6zM8 26h3v1H8zM16 26h1v1H16zM20 26h2v1H20zM23 26h1v1H23zM26 26h1v1H26zM28 26h1v1H28zM0 27h1v1H0zM6 27h1v1H6zM10 27h4v1H10zM16 27h1v1H16zM20 27h1v1H20zM25 27h1v1H25zM27 27h1v1H27zM0 28h7v1H0zM8 28h4v1H8zM13 28h1v1H13zM15 28h1v1H15zM18 28h1v1H18zM20 28h1v1H20zM27 28h1v1H27z"/></svg><b>Наведите камеру телефона</b></div>
+          <div class="tide"><canvas class="texture" id="tide"></canvas><span>или откройте и введите PIN</span><b>http://landrop.local:8000</b><strong>421907</strong></div>
         </div>
-        <h3>Откройте на компьютере</h3>
-        <p>В окне появятся QR-код, адрес и&nbsp;PIN. Телефон входит по&nbsp;QR-коду, ноутбук по&nbsp;адресу и&nbsp;PIN.</p>
+        <h3>Запустите на&nbsp;компьютере</h3>
+        <p>Наведите камеру телефона на&nbsp;QR-код в&nbsp;окне. На&nbsp;другом ноутбуке откройте адрес и&nbsp;введите&nbsp;PIN.</p>
       </li>
       <li>
         <div class="shot" aria-hidden="true">
-          <div class="chips"><span class="on">✓ iPhone</span><span>Планшет</span><span class="on">✓ Ноутбук</span></div>
-          <div class="pair"><span>Выбрать файлы</span><span>Папку</span></div>
+          <b>Кому</b>
+          <div class="chips"><span class="on">iPhone</span><span>Планшет</span><span class="on">Ноутбук</span></div>
+          <div class="row"><span class="go">Выбрать файлы</span><span>Папку</span></div>
+          <small>Или перетащите их в окно</small>
+          <div class="row"><span class="field">Текст или ссылка</span><span class="off">Отправить</span></div>
         </div>
-        <h3>Выберите, кому и что</h3>
-        <p>Одно устройство или сразу несколько. Файлы и&nbsp;папки можно перетащить в&nbsp;окно или вставить с&nbsp;клавиатуры.</p>
+        <h3>Выберите, кому отправить</h3>
+        <p>Можно сразу нескольким. На&nbsp;компьютере файлы проще всего перетащить прямо в&nbsp;окно.</p>
       </li>
       <li>
         <div class="shot" aria-hidden="true">
-          <div class="offer"><canvas id="thumb" width="36" height="36"></canvas><span>Отпуск на Байкале.mov</span><small>3,3 ГБ</small></div>
-          <div class="pair"><span>Принять</span><span>Отклонить</span></div>
+          <div class="offer"><canvas id="thumb" width="36" height="36"></canvas><b>Отпуск на Байкале.mov</b><small>3,3 ГБ · от: iPhone</small></div>
+          <div class="row"><span class="go">Принять</span><span>Отклонить</span></div>
         </div>
-        <h3>Примите на другом</h3>
-        <p>Файл попадёт в&nbsp;«Загрузки». Без согласия получателя он не&nbsp;сохранится.</p>
+        <h3>Нажмите «Принять»</h3>
+        <p>Файл окажется в&nbsp;«Загрузках». Пока вы не&nbsp;согласились, ничего не&nbsp;сохранится.</p>
       </li>
     </ol>
-    <div class="finale" aria-hidden="true">
-      <canvas class="texture"></canvas>
-      <p class="percent"></p>
-      <p class="state"></p>
-    </div>
-    </div>
   </section>
 
   <section class="band film" aria-label="Ролик о LanDrop">
@@ -293,66 +269,35 @@ footer a { padding-block: 0.625rem; }
   </section>
 
   <section class="band film" id="features">
-    <h2>Что можно передать и как</h2>
+    <h2>Отправляйте что угодно</h2>
     <ul class="tiles">
-      <li class="wide">
-        <div class="art stream" aria-hidden="true"><canvas class="texture" id="stream"></canvas><span>iPhone</span><img src="icon.png" alt=""><span>Планшет</span></div>
-        <h3>Гигабайты потоком</h3><p>Файлы между устройствами идут через компьютер с&nbsp;LanDrop и&nbsp;не&nbsp;оседают на&nbsp;его диске.</p></li>
-      <li class="wide">
-        <div class="art" aria-hidden="true"><div class="folder"><canvas style="--side: -1"></canvas><canvas style="--side: 1"></canvas><canvas style="--side: 0"></canvas></div></div>
-        <h3>Папки целиком</h3><p>В&nbsp;приложении папка останется папкой, в&nbsp;браузере загрузится одним архивом&nbsp;.zip.</p></li>
       <li>
-        <div class="art" aria-hidden="true"><div class="note"><small>От: iPhone</small>Встречаемся в 19:00 у входа<b>Скопировать</b></div></div>
-        <h3>Текст и ссылки</h3><p>Приходят сразу. Рядом кнопка «Скопировать».</p></li>
+        <div class="art stream" aria-hidden="true"><canvas class="texture" id="stream"></canvas><span>iPhone</span><img src="icon.png" alt=""><span>Планшет</span></div>
+        <h3>Хоть гигабайты</h3><p>Файл сразу уходит получателю и&nbsp;не&nbsp;занимает место на&nbsp;компьютере, через который идёт.</p></li>
+      <li>
+        <div class="art" aria-hidden="true"><div class="folder"><canvas style="--side: -1"></canvas><canvas style="--side: 1"></canvas><canvas style="--side: 0"></canvas></div></div>
+        <h3>Папка целиком</h3><p>В&nbsp;приложении она останется папкой, а&nbsp;в&nbsp;браузере скачается одним архивом&nbsp;.zip.</p></li>
       <li>
         <div class="art" aria-hidden="true"><div class="menu"><span>Открыть</span><span class="on">Отправить через LanDrop</span><span>Переименовать</span></div></div>
-        <h3>Прямо из меню файла</h3><p>Правый клик, «Отправить через LanDrop», и&nbsp;файл уже выбран.</p></li>
-      <li>
-        <div class="art" aria-hidden="true"><div class="known"><span>iPhone</span><span>Планшет</span><span>Ноутбук</span></div></div>
-        <h3>Вход один раз</h3><p>Устройство запоминается, если заходит хотя бы раз в&nbsp;30&nbsp;дней.</p></li>
+        <h3>Правой кнопкой</h3><p>Нажмите на&nbsp;файл, выберите «Отправить через LanDrop». Останется указать, кому.</p></li>
     </ul>
+    <p class="also">Текст и&nbsp;ссылки тоже можно отправлять. А&nbsp;входить каждый раз не&nbsp;придётся: LanDrop помнит устройство, если оно заходит хотя&nbsp;бы раз в&nbsp;30&nbsp;дней.</p>
   </section>
 
   <section class="band film">
     <div class="net">
       <div class="offline">
         <div>
-          <h2>Всё остаётся в&nbsp;вашей сети</h2>
+          <h2>Ваши файлы остаются дома</h2>
           <label class="switch"><input type="checkbox" role="switch" id="internet" autocomplete="off">Интернет</label>
-          <p id="internet-state" role="status">Интернета нет, а&nbsp;снимок всё равно долетает: он&nbsp;не&nbsp;выходит за&nbsp;пределы вашей сети.</p>
+          <p id="internet-state" role="status">Интернет выключен, а&nbsp;снимок всё равно долетел. Ему хватает вашего Wi&#8209;Fi.</p>
         </div>
         <div class="wires" aria-hidden="true"><canvas id="wires" width="128" height="84"></canvas><span>Интернет</span><span>Ваша сеть</span></div>
       </div>
-      <div class="fact"><b aria-hidden="true">421907</b><div><h3>Чужой не&nbsp;войдёт случайно</h3><p>QR-код впускает одно устройство, затем меняется. После пяти неверных PIN вход с&nbsp;этого адреса закрыт на&nbsp;5&nbsp;минут.</p></div></div>
-      <div class="fact"><b class="warn" aria-hidden="true">http://</b><div><h3>Только для сети, которой доверяете</h3><p>Соединение без шифрования: в&nbsp;чужом Wi&#8209;Fi файлы могут перехватить.</p></div></div>
     </div>
-  </section>
-
-  <section class="band">
-    <h2>Если что-то не&nbsp;так</h2>
-    <ul class="tiles">
-      <li class="phone-help">
-        <h3>Телефон не&nbsp;открывает страницу</h3>
-        <div class="address">
-          <span>http://<small>не https</small></span><span>landrop.local<small>всегда одно и&nbsp;то&nbsp;же имя</small></span><span>:8000<small>порт обязателен</small></span>
-        </div>
-        <dl>
-          <div><dt>Одна сеть</dt><dd>Телефон в&nbsp;том&nbsp;же Wi&#8209;Fi, что и&nbsp;компьютер, а&nbsp;не&nbsp;на&nbsp;мобильном интернете.</dd></div>
-          <div><dt>Не&nbsp;гостевой Wi&#8209;Fi</dt><dd>Гостевые и&nbsp;офисные сети часто не&nbsp;дают устройствам видеть друг друга.</dd></div>
-          <div><dt>VPN выключен</dt><dd>И&nbsp;на&nbsp;компьютере, и&nbsp;на&nbsp;телефоне.</dd></div>
-          <div><dt>Брандмауэр пропускает</dt><dd>На&nbsp;компьютере разрешите LanDrop входящие подключения.</dd></div>
-          <div><a href="https://github.com/fraimcat/LanDrop#телефон-не-открывает-страницу">Все проверки по&nbsp;шагам</a></div>
-        </dl>
-      </li>
-      <li>
-        <div class="art" aria-hidden="true"><div class="menu"><span><s>landrop.local:8000</s></span><span class="on">192.168.1.5:8000</span></div></div>
-        <h3>Имя landrop.local не&nbsp;работает</h3><p>Откройте адрес с&nbsp;цифрами из&nbsp;окна приложения. Имя могут не&nbsp;понять Android до&nbsp;12-й версии, Linux без Avahi и&nbsp;гостевые сети.</p></li>
-      <li>
-        <div class="art" aria-hidden="true"><div class="note"><small>Передача прервана</small><div class="cut"><canvas class="texture" id="cut"></canvas></div><b>Отправить ещё раз</b></div></div>
-        <h3>Передача прервалась</h3><p>Докачки нет, отправьте файл заново. Пока он уходит с&nbsp;телефона, не&nbsp;блокируйте экран и&nbsp;не&nbsp;закрывайте вкладку.</p></li>
-      <li>
-        <div class="art" aria-hidden="true"><div class="note"><small>Сообщение системы</small>Неизвестный разработчик<b>Всё равно открыть</b></div></div>
-        <h3>Система предупреждает при запуске</h3><p>У&nbsp;программы нет платной подписи разработчика. Что нажать, написано <a href="#download">под кнопками загрузки</a>.</p></li>
+    <ul class="facts">
+      <li><strong>Посторонний не&nbsp;зайдёт.</strong> QR-код срабатывает один раз, а&nbsp;после пяти неверных PIN вход закрывается на&nbsp;5&nbsp;минут.</li>
+      <li><strong>В&nbsp;чужом Wi&#8209;Fi будьте осторожны.</strong> Файлы идут без шифрования, в&nbsp;кафе или гостинице их&nbsp;могут перехватить.</li>
     </ul>
   </section>
 
@@ -362,15 +307,39 @@ footer a { padding-block: 0.625rem; }
     <ul class="systems">
       <li><h3>Mac</h3><p>macOS 13.5 или новее, Apple Silicon и&nbsp;Intel</p>
         <a class="button" data-os="Mac" href="https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-mac.dmg">Скачать для Mac</a>
-        <p>Перетащите LanDrop в&nbsp;Applications и&nbsp;запустите. Когда macOS откажет, откройте «Системные настройки → Конфиденциальность и&nbsp;безопасность» и&nbsp;нажмите «Всё равно открыть».</p></li>
+        <p>Перетащите LanDrop в&nbsp;Applications и&nbsp;запустите. В&nbsp;первый раз macOS не&nbsp;разрешит: откройте «Системные настройки → Конфиденциальность и&nbsp;безопасность» и&nbsp;нажмите «Всё равно открыть».</p></li>
       <li><h3>Windows</h3><p>Windows 10 или новее</p>
         <a class="button" data-os="Win" href="https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-windows.exe">Скачать для Windows</a>
-        <p>В&nbsp;окне SmartScreen нажмите «Подробнее → Выполнить в&nbsp;любом случае». Затем разрешите доступ в&nbsp;частных сетях.</p></li>
+        <p>Windows предупредит о&nbsp;незнакомой программе: нажмите «Подробнее → Выполнить в&nbsp;любом случае». Потом разрешите доступ в&nbsp;частных сетях.</p></li>
       <li><h3>Linux</h3><p>x86-64, Ubuntu 22.04 или новее, другие с&nbsp;glibc&nbsp;2.35</p>
         <a class="button" data-os="Linux" href="https://github.com/fraimcat/LanDrop/releases/latest/download/LanDrop-linux.tar.gz">Скачать для Linux</a>
-        <p>Распакуйте архив и&nbsp;запустите ./install.sh, LanDrop появится в&nbsp;меню приложений. Без установки запускайте ./landrop.</p></li>
+        <p>Распакуйте архив и&nbsp;запустите ./install.sh, и&nbsp;LanDrop появится в&nbsp;меню приложений. Не&nbsp;хотите устанавливать, запустите ./landrop.</p></li>
     </ul>
   </section>
+
+  <section class="band" id="help">
+    <h2>Что-то не&nbsp;получается?</h2>
+    <div class="faq">
+      <details>
+        <summary>Телефон не&nbsp;открывает страницу</summary>
+        <p>Проверьте, что телефон в&nbsp;том&nbsp;же Wi&#8209;Fi, что и&nbsp;компьютер, а&nbsp;не&nbsp;на&nbsp;мобильном интернете. В&nbsp;гостевой или офисной сети устройства часто не&nbsp;видят друг друга.</p>
+        <p>Адрес вводите целиком: <b>http://landrop.local:8000</b>. Если не&nbsp;помогло, выключите VPN на&nbsp;обоих устройствах и&nbsp;разрешите LanDrop входящие подключения на&nbsp;компьютере. <a href="https://github.com/fraimcat/LanDrop#телефон-не-открывает-страницу">Все проверки по&nbsp;шагам</a></p>
+      </details>
+      <details>
+        <summary>Адрес landrop.local не&nbsp;находится</summary>
+        <p>Откройте адрес с&nbsp;цифрами, он&nbsp;тоже есть в&nbsp;окне LanDrop. Имя не&nbsp;всегда понимают Android до&nbsp;12-й версии, Linux без Avahi и&nbsp;гостевые сети.</p>
+      </details>
+      <details>
+        <summary>Передача оборвалась</summary>
+        <p>Отправьте файл ещё раз, продолжить с&nbsp;того&nbsp;же места не&nbsp;получится. Пока файл уходит с&nbsp;телефона, не&nbsp;блокируйте экран и&nbsp;не&nbsp;закрывайте вкладку.</p>
+      </details>
+      <details>
+        <summary>Компьютер не&nbsp;даёт запустить LanDrop</summary>
+        <p>Он&nbsp;предупреждает, потому что у&nbsp;программы нет платной подписи разработчика. Что нажать, написано <a href="#download">под кнопками загрузки</a>.</p>
+      </details>
+    </div>
+  </section>
+
 </main>
 
 <footer class="band">
@@ -382,23 +351,6 @@ footer a { padding-block: 0.625rem; }
 {
   const $ = (id) => document.getElementById(id);
   const noise = (x, y) => { const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return n - Math.floor(n); };
-  // Узор PIN-кода из public/client.js: край рассыпается там, где кончается заполненная часть
-  function fillPin(canvas, share) {
-    const columns = Math.ceil(canvas.clientWidth / 6);
-    const lines = Math.ceil(canvas.clientHeight / 6);
-    const edge = Math.max(4, columns * 0.12);
-    const front = share * (columns + edge);
-    canvas.width = columns;
-    canvas.height = lines;
-    const context = canvas.getContext('2d');
-    for (let y = 0; y < lines; y += 1) {
-      for (let x = 0; x < columns; x += 1) {
-        if ((front - x) / edge <= noise(x, y)) continue;
-        context.fillStyle = ['#b5dd57', '#c9f26b', '#d6f98a'][Math.floor(noise(x, y) * 3)];
-        context.fillRect(x, y, 1, 1);
-      }
-    }
-  }
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const clamp = (value) => Math.min(1, Math.max(0, value));
 
@@ -492,97 +444,88 @@ footer a { padding-block: 0.625rem; }
   }
   $('again').addEventListener('click', run);
 
-  // --- Сцена с прокруткой: position — сколько экранов прокручено внутри неё ---
-  const how = $('how');
-  const steps = [...how.querySelectorAll('li')];
-  const digits = [...how.querySelectorAll('.pin span')];
-  const chips = [...how.querySelectorAll('.chips span')].map((chip) => ({ chip, name: chip.textContent.replace('✓ ', '') }));
-  const finale = how.querySelector('.finale');
-  let position = 0;
-  let scrolling = false;
-  let last = 0;
-
-  // Тот же закат во весь экран: клетки слетаются на места по мере прокрутки
-  const view = finale.querySelector('canvas');
-  let scene = [];
-  let tile = 0;
-  function buildScene() {
-    const ratio = Math.min(2, devicePixelRatio);
-    view.width = view.clientWidth * ratio;
-    view.height = view.clientHeight * ratio;
-    tile = Math.ceil(Math.max(view.clientHeight / 64, view.clientWidth / 110) * ratio);
-    const columns = Math.ceil(view.width / tile);
-    const lines = Math.ceil(view.height / tile);
-    const scale = HIGH / lines;
-    const middle = view.width > view.height ? 24 : 28; // на узком экране солнце ближе к центру
-    scene = [];
+  // --- Фон первого экрана: солнце садится между ноутбуком и телефоном, звёзды мерцают ---
+  const dusk = $('dusk');
+  let stars = [];
+  function paintDusk() {
+    const area = dusk.getBoundingClientRect();
+    // offset*, а не getBoundingClientRect: устройства въезжают, а нужны их конечные места
+    const demo = document.querySelector('.demo');
+    const laptop = demo.querySelector('.laptop');
+    const phone = demo.querySelector('.phone');
+    const copy = document.querySelector('.copy');
+    const narrow = phone.offsetLeft - laptop.offsetLeft - laptop.offsetWidth < 110; // солнцу между устройствами тесно, садится над ноутбуком
+    const size = area.width < 640 ? 6 : 10;
+    const columns = dusk.width = Math.ceil(area.width / size);
+    const lines = dusk.height = Math.ceil(area.height / size);
+    const shore = Math.round((demo.offsetTop + laptop.offsetTop + laptop.offsetHeight * (narrow ? 0.05 : 0.66)) / size);
+    const sun = (demo.offsetLeft + (narrow ? laptop.offsetWidth * 0.62 : (laptop.offsetLeft + laptop.offsetWidth + phone.offsetLeft) / 2)) / size;
+    const radius = narrow ? 5.5 : 5.2;
+    const reach = lines * 0.5; // выше этого неба не видно: там заголовок
+    const night = [11, 11, 13];
+    const context = dusk.getContext('2d');
+    const fir = (x, y, at, top) => y >= top && Math.abs(x - at) <= ((y - top) % 5) * 0.65 + (y - top) * 0.13;
+    const firs = [[0.015, 13], [0.055, 7], [0.095, 2], [0.925, 3], [0.965, 9], [0.995, 15]].map(([at, high]) => [at * columns, shore + 5 - high * (lines / 80) - 4]);
+    const beside = (x, y) => y * size > copy.offsetTop && y * size < copy.offsetTop + copy.offsetHeight && Math.abs(x * size - area.width / 2) < area.width * 0.4;
+    stars = [];
     for (let y = 0; y < lines; y += 1) {
       for (let x = 0; x < columns; x += 1) {
-        scene.push({
-          x: x * tile, y: y * tile, color: sunset((x - columns / 2) * scale + middle, y * scale),
-          start: ((1 - y / lines) * 0.55 + noise(x, y) * 0.45) * 0.65, side: noise(y, x) - 0.5, rise: noise(x, y + 7),
-        });
+        const near = Math.exp(-(((x - sun) / columns) ** 2) * 5); // у солнца светлее
+        const up = clamp((shore - y) / reach);
+        const down = clamp((y - shore) / (lines - shore));
+        const ridge = 4 + 2.5 * Math.sin(x * 0.13) + 1.6 * Math.sin(x * 0.37 + 1);
+        let color;
+        let light;
+        if (firs.some(([at, top]) => fir(x, y, at, top)) || y > shore + 3 + Math.min(x, columns - x) * (narrow ? 1.6 : 0.7) + Math.sin(x * 0.9)) { color = [15, 12, 27]; light = 1; }
+        else if (y >= shore) {
+          const glint = Math.abs(x - sun) < 3 + (y - shore) * 0.3 && (y + (noise(x, y) > 0.75)) % 2 === 0;
+          color = glint ? [255, 200, 120] : sky(0.9 - down * 0.9);
+          light = (glint ? 0.6 : 0.2 + 0.14 * near) * (1 - down) ** 1.3;
+        } else if (shore - y <= ridge) { color = [46, 27, 66]; light = 0.9; }
+        else if (Math.hypot(x - sun, y - shore + 7) < radius) { color = [255, 222, 150]; light = 0.9; }
+        else {
+          color = sky(1 - up * 1.05);
+          light = (1 - up) ** 1.6 * (0.3 + 0.34 * near);
+          if (noise(x * 3, y + 5) > 0.994 && y < shore - 14 && !beside(x, y)) stars.push({ x, y, at: noise(y, x) * 40 });
+        }
+        const grain = (noise(x, y) - 0.5) * 7 * light;
+        context.fillStyle = `rgb(${color.map((c, k) => Math.round(night[k] + (c - night[k]) * light + grain)).join()})`;
+        context.fillRect(x, y, 1, 1);
+      }
+    }
+    dusk.sky = context.getImageData(0, 0, columns, lines);
+    twinkle(0);
+  }
+  function twinkle(now) {
+    const context = dusk.getContext('2d');
+    context.putImageData(dusk.sky, 0, 0);
+    for (const { x, y, at } of stars) {
+      context.fillStyle = `rgb(220 215 255 / ${0.2 + 0.3 * Math.max(0, Math.sin(now / 900 + at)) ** 4})`;
+      context.fillRect(x, y, 1, 1);
+    }
+  }
+  paintDusk();
+  addEventListener('resize', paintDusk);
+  if (!still) setInterval(() => { if (scrollY < innerHeight) twinkle(performance.now()); }, 120);
+
+  // --- Прилив под PIN-кодом, shore() из src/window.rs, только неподвижный ---
+  const tide = $('tide');
+  function drawTide() {
+    const columns = tide.width = Math.ceil(tide.clientWidth / 8);
+    const lines = tide.height = Math.ceil(tide.clientHeight / 8);
+    const context = tide.getContext('2d');
+    for (let x = 0; x < columns; x += 1) {
+      const top = 2 + Math.sin(x * 0.21) * 1.1 + Math.sin(x * 0.47) * 0.75;
+      for (let y = 0; y < lines; y += 1) {
+        const depth = clamp((y - top) / 5);
+        if (y < top || (depth < 1 && noise(x + 5, y) >= depth * depth * (3 - 2 * depth))) continue;
+        context.fillStyle = ['#c1e964', '#c9f26b', '#d0f67a'][Math.floor(noise(x, y + 9) * 3)];
+        context.fillRect(x, y, 1, 1);
       }
     }
   }
-  function assemble(share) {
-    const context = view.getContext('2d');
-    context.clearRect(0, 0, view.width, view.height);
-    for (const { x, y, color, start, side, rise } of scene) {
-      const way = clamp((share - start) / 0.35);
-      if (!way) continue;
-      const rest = (1 - way) ** 3;
-      const size = tile * (1 - rest * 0.6);
-      context.globalAlpha = Math.min(1, way * 3);
-      context.fillStyle = color;
-      context.fillRect(x + side * rest * view.width * 0.7, y + rise * rest * view.height * 0.6, size, size);
-    }
-    context.globalAlpha = 1;
-  }
 
-  function pose() {
-    const story = how.classList.contains('story');
-    steps.forEach((step, i) => {
-      const enter = i ? clamp((position - i + 0.05) / 0.2) : 1;
-      const leave = clamp((position - i - 0.8) / 0.15);
-      step.style.opacity = story ? enter * (1 - leave) : '';
-      step.style.transform = story ? `translateY(${(1 - enter) * 5 - leave * 5}rem) scale(${1 - (1 - enter) * 0.08 - leave * 0.08})` : '';
-    });
-    const inside = (i) => (story ? clamp((position - i - 0.1) / 0.6) : 1);
-    const pin = inside(0);
-    fillPin(how.querySelector('.pin canvas'), pin);
-    digits.forEach((digit, i) => { digit.style.opacity = pin * 1.12 - 0.12 >= (i + 0.85) / 6 ? 1 : 0; });
-    chips.forEach(({ chip, name }, i) => {
-      const on = i !== 1 && inside(1) > (i ? 0.6 : 0.2);
-      chip.className = on ? 'on' : '';
-      chip.textContent = on ? `✓ ${name}` : name;
-    });
-    steps[2].querySelector('.pair span').classList.toggle('pressed', story && inside(2) > 0.6);
-    if (!story) return;
-    // Карточка раскрывается на весь экран и заполняется
-    const open = clamp((position - 2.85) / 0.4);
-    const closed = (1 - open) ** 2;
-    finale.style.visibility = open ? 'visible' : 'hidden';
-    finale.style.opacity = clamp(open * 5);
-    finale.style.clipPath = `inset(${closed * 32}% ${closed * 24}% round ${closed * 3}rem)`;
-    for (const line of finale.querySelectorAll('p')) line.style.opacity = clamp((open - 0.75) * 4);
-    if (!open) return;
-    const done = clamp((position - 3.15) / 1);
-    assemble(done);
-    finale.querySelector('.percent').textContent = `${Math.floor(done * 100)}%`;
-    finale.querySelector('.state').textContent = `Отпуск на Байкале.mov, 3,3 ГБ. ${done === 1 ? 'Получено' : `Осталось ${Math.ceil(67 * (1 - done))} с`}`;
-  }
-  function follow(now) {
-    const target = Math.min(4.6, Math.max(0, -how.getBoundingClientRect().top / innerHeight));
-    const rest = target - position;
-    position = Math.abs(rest) < 0.002 ? target : position + rest * (1 - Math.exp((last - now) / 90)); // сцена плавно догоняет прокрутку
-    last = now;
-    if (rest) pose();
-    scrolling = position !== target;
-    if (scrolling) requestAnimationFrame(follow);
-  }
   // --- Возможности ---
-  const tiles = document.querySelectorAll('.tiles li');
   document.querySelectorAll('.folder canvas').forEach((photo, i) => {
     photo.width = WIDE;
     photo.height = HIGH;
@@ -623,16 +566,6 @@ footer a { padding-block: 0.625rem; }
     if (visible) requestAnimationFrame(flow);
   });
   if (!still) streamSeen.observe(stream);
-  function revealTiles() {
-    tiles.forEach((item) => {
-      const share = still ? 1 : clamp((innerHeight - item.getBoundingClientRect().top) / (innerHeight * 0.6));
-      if (share === item.share) return;
-      item.share = share;
-      item.style.setProperty('--in', share);
-      item.classList.toggle('shown', share > 0.6);
-      if (item.contains($('cut'))) fillPin($('cut'), share * 0.62);
-    });
-  }
   // --- Выключатель интернета: снимок идёт внутри сети в любом положении ---
   const internet = $('internet');
   const wires = $('wires').getContext('2d');
@@ -678,8 +611,8 @@ footer a { padding-block: 0.625rem; }
   }
   internet.addEventListener('change', () => {
     $('internet-state').textContent = internet.checked
-      ? 'Интернет есть, но снимок идёт тем же путём. LanDrop выходит в интернет только за обновлениями на GitHub.'
-      : 'Интернета нет, а снимок всё равно долетает: он не выходит за пределы вашей сети.';
+      ? 'Интернет включён, но снимок всё так же идёт по вашему Wi‑Fi. В интернет LanDrop заходит только за обновлениями на GitHub.'
+      : 'Интернет выключен, а снимок всё равно долетел. Ему хватает вашего Wi‑Fi.';
     sendInside();
   });
   drawWires();
@@ -689,24 +622,6 @@ footer a { padding-block: 0.625rem; }
     sendInside();
   }, { threshold: 0.5 });
   wiresSeen.observe($('wires'));
-
-  addEventListener('scroll', () => {
-    revealTiles();
-    if (scrolling) return;
-    scrolling = true;
-    last = performance.now() - 16;
-    requestAnimationFrame(follow);
-  }, { passive: true });
-
-  function paintPage() {
-    // На низком экране закреплённая сцена не поместится, остаются обычные шаги
-    how.classList.toggle('story', !still && innerHeight >= 600);
-    if (how.classList.contains('story')) buildScene();
-    pose();
-    tiles.forEach((item) => { item.share = undefined; }); // рисунки зависят от ширины
-    revealTiles();
-    drawStream(performance.now());
-  }
 
   // На телефоне остаётся ссылка на раздел: приложение ставят на компьютер
   const os = /Android|iPhone|iPad/.test(navigator.userAgent) || navigator.maxTouchPoints > 1 ? null
@@ -718,13 +633,14 @@ footer a { padding-block: 0.625rem; }
     for (const button of document.querySelectorAll('[data-os]')) button.classList.toggle('other', button !== link);
   }
 
-  paintPage();
+  drawTide();
+  drawStream(performance.now());
   send(still ? 1 : 0);
   // Клетки вылетают, как только телефон начал появляться: место посадки send() берёт заново в каждом кадре
   const [rise] = document.querySelector('.phone').getAnimations();
   const wait = () => (rise?.currentTime < 250 ? requestAnimationFrame(wait) : run());
   if (!still) wait();
-  addEventListener('resize', () => { paintPage(); });
+  addEventListener('resize', () => { drawTide(); drawStream(performance.now()); });
 }
 </script>
 </body>

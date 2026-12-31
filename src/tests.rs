@@ -81,7 +81,7 @@ struct Device { server: Server, cookie: String, state: watch::Sender<Value>, eve
 
 impl Device {
     async fn open_tab(&mut self) {
-        self.state.send_replace(Value::Null);
+        self.state = watch::Sender::new(Value::Null); // новый канал: прежняя вкладка ещё может дописать своё в старый
         let (server, cookie, state) = (self.server.clone(), self.cookie.clone(), self.state.clone());
         self.events = Some(Task(tokio::spawn(async move {
             let (mut response, _connection) = server.open("GET", "/api/events?tab=t", &[("Cookie", &cookie)], full("")).await.unwrap();

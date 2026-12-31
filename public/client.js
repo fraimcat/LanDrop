@@ -52,6 +52,8 @@ function connect() {
     $('off').hidden = true;
     $('login').hidden = true;
     $('app').hidden = false;
+    $('pin').value = ''; // не раньше: пустое поле перед входом выглядело бы как отказ
+    drain();
     state = JSON.parse(event.data);
     update();
   };
@@ -62,33 +64,38 @@ function connect() {
     $('off').hidden = true;
     $('app').hidden = true;
     $('login').hidden = false;
+    showPin();
+    drain();
     redraw(); // пока экран был скрыт, узор PIN-кода не рисовался и застыл на полпути
   });
   source.onerror = () => {
     source.close();
+    drain();
     $('offline').hidden = false;
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connect, 1500);
+    reconnectTimer = setTimeout(connect, 1000);
   };
 }
 
 // Сервер пишет хотя бы раз в 10 секунд. Тишина значит, что связь пропала без ошибки (сон, смена Wi-Fi).
+// Без связи срок короче: зависшая попытка не должна мешать следующей, когда LanDrop снова запустят.
 setInterval(() => {
-  if (source && Date.now() - lastMessage > 25_000) {
+  if (source && Date.now() - lastMessage > ($('offline').hidden ? 25_000 : 2500)) {
     $('offline').hidden = false;
     connect();
   }
-}, 2000);
+}, 1000);
 
 async function login(credentials) {
   $('login-error').textContent = '';
   try {
     await api('/api/login', post({ ...credentials, name: deviceName() }));
+    if (credentials.pin && animation.checked) await flood();
   } catch (err) {
     $('login-error').textContent = err.message;
+    $('pin').value = '';
+    showPin();
   }
-  $('pin').value = '';
-  showPin();
   connect();
 }
 
@@ -460,6 +467,67 @@ $('pin').addEventListener('input', () => {
   showPin();
   enterPin();
 });
+
+// Верный PIN-код: узор выплёскивается из поля на весь экран, а под ним уже открыто приложение.
+let sea; // { canvas, cells }, пока экран залит
+
+function sweep(ms, touch) {
+  const start = performance.now();
+  let before = -1;
+  return new Promise((resolve) => {
+    const step = () => {
+      const time = Math.min(1, (performance.now() - start) / ms);
+      const front = time * time * (3 - 2 * time);
+      for (const cell of sea.cells) if (cell.at > before && cell.at <= front) touch(cell);
+      before = front;
+      if (time < 1) requestAnimationFrame(step); else resolve();
+    };
+    step();
+  });
+}
+
+function flood() {
+  const [size] = PIN_TEXTURE.cell;
+  const field = $('pin-texture').getBoundingClientRect();
+  const canvas = document.createElement('canvas');
+  // Клетки продолжают узор поля, поэтому сетка начинается от его угла.
+  const left = Math.ceil(field.left / size);
+  const top = Math.ceil(field.top / size);
+  canvas.width = left + Math.ceil((innerWidth - field.left) / size);
+  canvas.height = top + Math.ceil((innerHeight - field.top) / size);
+  canvas.className = 'sea';
+  canvas.setAttribute('aria-hidden', 'true');
+  canvas.style.cssText = `left:${field.left - left * size}px;top:${field.top - top * size}px;width:${canvas.width * size}px;height:${canvas.height * size}px`;
+  const [columns, lines] = [field.width / size, field.height / size];
+  const cells = [];
+  for (let y = 0; y < canvas.height; y += 1) {
+    for (let x = 0; x < canvas.width; x += 1) {
+      const far = Math.hypot(Math.max(left - x, 0, x - left - columns), Math.max(top - y, 0, y - top - lines));
+      cells.push({ x, y, far });
+    }
+  }
+  const farthest = cells.reduce((most, { far }) => Math.max(most, far), 1);
+  for (const cell of cells) cell.at = (cell.far / farthest) * 0.8 + noise(cell.x, cell.y) * 0.2; // край рассыпается
+  sea = { canvas, cells };
+  document.body.append(canvas);
+  document.body.classList.add('entering');
+  const context = canvas.getContext('2d');
+  return sweep(300, ({ x, y }) => {
+    context.fillStyle = PIN_TEXTURE.colors[PIN_TEXTURE.tone(x - left, y - top)];
+    context.fillRect(x, y, 1, 1);
+  });
+}
+
+async function drain() {
+  if (!sea || sea.leaving) return;
+  sea.leaving = true;
+  document.body.classList.remove('entering');
+  const context = sea.canvas.getContext('2d');
+  await sweep(380, ({ x, y }) => context.clearRect(x, y, 1, 1));
+  sea.canvas.remove();
+  sea = undefined;
+}
+
 showPin(); // иначе первая цифра появилась бы без анимации: узору не от чего расти
 
 // --- Отображение: всё, что пришло от других, выводится только через textContent ---
@@ -687,7 +755,7 @@ async function start() {
     } catch {
       timers.forEach(clearTimeout);
       showOff(false);
-      await pause(1500);
+      await pause(500);
     }
   }
   timers.forEach(clearTimeout);
