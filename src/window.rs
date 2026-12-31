@@ -174,7 +174,7 @@ impl Screen {
             });
         }
         for device in &view.devices {
-            if self.welcomed.insert(device.id.clone()) && !self.collapsed { self.welcome = Some((device.name.clone(), Instant::now())) }
+            if self.welcomed.insert(device.id.clone()) { self.welcome = Some((device.name.clone(), Instant::now())) }
         }
         // 0 — панель подключения развёрнута, 1 — свёрнута в маленький QR-код поверх содержимого.
         let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
@@ -390,11 +390,14 @@ impl Screen {
         let height = ui.window_size().1 - 2.0 * MARGIN;
         let link = self.urls.first().map(|url| format!("{url}/#t={}", self.host.app.token()));
         let lift = mix(0.0, SMALL_PIN + PIN_GAP); // место под полоску с PIN-кодом
+        let left = self.welcome.as_ref().and_then(|(_, at)| WELCOME.checked_sub(at.elapsed()));
+        if let Some(left) = left { ui.request_repaint_after(left) }
+        let welcoming = left.is_some();
         if k > 0.6 && link.is_some() {
-            ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(SMALL_QR).opacity((k - 0.6) * 2.5).children(|ui| pin(ui, &self.host.app.pin, SMALL_PIN, 4.0, 9.0, 15.0, 0.5));
+            ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(SMALL_QR).opacity((k - 0.6) * 2.5).children(|ui| pin(ui, &self.host.app.pin, self.welcome.as_ref().map(|(name, _)| name.as_str()), welcoming));
         }
         ui.stack().absolute().bottom(MARGIN + lift).right(MARGIN).w(mix(PANEL, SMALL_QR)).h(mix(height, SMALL_QR)).rounded(mix(24.0, 12.0)).overflow_hidden().bg_surface().children(|ui| {
-            if k < 1.0 { self.details(ui, height, k, lift, link.as_deref()) } else { self.risen = false }
+            if k < 1.0 { self.details(ui, height, k, lift, link.as_deref(), welcoming) } else { self.risen = false }
             if let Some(link) = link.filter(|_| k > 0.0) {
                 ui.stack().absolute().bottom(mix(self.qr_bottom, 0.0)).right(mix((PANEL - QR) / 2.0, 0.0)).children(|ui| {
                     let code = qr(ui, &link, k, true);
@@ -408,12 +411,10 @@ impl Screen {
 
     /// Развёрнутая панель. Стоит на месте, пока рамка вокруг неё сжимается, и быстро гаснет.
     /// Вверху QR-код для телефона, снизу поднимается прилив из клеток, на нём PIN для остальных.
-    fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, lift: f32, link: Option<&str>) {
+    fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, lift: f32, link: Option<&str>, welcoming: bool) {
         let app = self.host.app.clone();
-        let left = self.welcome.as_ref().and_then(|(_, at)| WELCOME.checked_sub(at.elapsed()));
-        if let Some(left) = left { ui.request_repaint_after(left) }
         // 0 — прилива ещё нет, 1 — на своём месте, 2 — накрыл панель.
-        let goal = if !self.animated { 1.0 } else if !self.risen { 0.0 } else if left.is_some() { 2.0 } else { 1.0 };
+        let goal = if !self.animated { 1.0 } else if !self.risen { 0.0 } else if welcoming { 2.0 } else { 1.0 };
         let tide = ui.animate_with("tide", goal, Motion::new(if self.animated { 0.9 } else { 0.0 }).cubic_bezier(0.2, 0.7, 0.2, 1.0));
         // Пока панель прозрачна, подниматься рано: этого никто не увидит.
         if !self.risen && k < 0.4 {
@@ -435,7 +436,7 @@ impl Screen {
                 let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
                 if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
                 match &self.welcome {
-                    Some((name, _)) if left.is_some() && !self.animated => ui.text(format_args!("Подключён: {name}")).font_semibold().truncate(),
+                    Some((name, _)) if welcoming && !self.animated => ui.text(format_args!("Подключён: {name}")).font_semibold().truncate(),
                     _ => ui.text("Наведите камеру телефона").font_semibold(),
                 };
             });
@@ -692,17 +693,22 @@ fn qr(ui: &mut Ui<'_>, url: &str, k: f32, button: bool) -> Response {
     })
 }
 
-fn pin(ui: &mut Ui<'_>, pin: &str, height: f32, cell: f32, radius: f32, text: f32, spacing: f32) {
-    ui.stack().w_fill().h(height).rounded(radius).overflow_hidden().children(|ui| {
-        ui.canvas(Sizing::FILL, height).pointer_events_none().paint(|p| {
-            for y in 0..(height / cell).ceil() as usize {
-                for x in 0..(p.size().0 / cell).ceil() as usize {
-                    p.rect(Rect::new(x as f32 * cell, y as f32 * cell, cell, cell), lime(x as f32, y as f32));
+/// Полоска под маленьким QR-кодом. Когда устройство подключилось, вместо PIN в ней ненадолго его имя.
+fn pin(ui: &mut Ui<'_>, pin: &str, name: Option<&str>, welcoming: bool) {
+    const CELL: f32 = 4.0;
+    // До половины гаснет PIN, после неё появляется имя.
+    let shown = ui.animate_with("name", if welcoming { 1.0 } else { 0.0 }, Motion::new(0.4));
+    ui.stack().w_fill().h(SMALL_PIN).rounded(9).overflow_hidden().children(|ui| {
+        ui.canvas(Sizing::FILL, SMALL_PIN).pointer_events_none().paint(|p| {
+            for y in 0..(SMALL_PIN / CELL).ceil() as usize {
+                for x in 0..(p.size().0 / CELL).ceil() as usize {
+                    p.rect(Rect::new(x as f32 * CELL, y as f32 * CELL, CELL, CELL), lime(x as f32, y as f32));
                 }
             }
         });
-        ui.row().fill().items_center().justify_center().children(|ui| {
-            ui.text(pin).text_size(text).font_bold().tabular_nums(true).letter_spacing(spacing).text_color(INK).selectable();
+        ui.row().fill().px(6).items_center().justify_center().opacity((shown * 2.0 - 1.0).abs()).children(|ui| match name.filter(|_| shown > 0.5) {
+            Some(name) => { ui.text(name).text_size(13).font_semibold().text_color(INK).truncate(); }
+            None => { ui.text(pin).text_size(15).font_bold().tabular_nums(true).letter_spacing(0.5).text_color(INK).selectable(); }
         });
     });
 }

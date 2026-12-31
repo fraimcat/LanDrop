@@ -8,7 +8,7 @@
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSFileQuarantineEnabled</key><true/>
 <key>LSMinimumSystemVersion</key><string>13.5</string>
-<key>CFBundleShortVersionString</key><string>1.4.9</string>
+<key>CFBundleShortVersionString</key><string>1.4.10</string>
 <key>NSLocalNetworkUsageDescription</key><string>Чтобы другие устройства открывали LanDrop по адресу landrop.local.</string>
 <key>NSBonjourServices</key><array><string>_landrop._tcp</string></array>
 <key>NSServices</key><array><dict>
