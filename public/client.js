@@ -1,6 +1,7 @@
 const $ = (id) => document.getElementById(id);
 const post = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 
+const version = new URL(document.currentScript.src).search; // ?v=…, меняется вместе с файлами страницы
 const tab = String(Math.random()).slice(2);
 const myFiles = new Map(); // id передачи -> File или Blob папки, пока получатель не принял
 const sentItems = new Map(); // id передачи -> File или папка, чтобы отправить ещё раз
@@ -48,6 +49,7 @@ function connect() {
   source.onmessage = (event) => {
     lastMessage = Date.now();
     $('offline').hidden = true;
+    $('off').hidden = true;
     $('login').hidden = true;
     $('app').hidden = false;
     state = JSON.parse(event.data);
@@ -57,6 +59,7 @@ function connect() {
     source.close();
     source = null;
     $('offline').hidden = true;
+    $('off').hidden = true;
     $('app').hidden = true;
     $('login').hidden = false;
     redraw(); // пока экран был скрыт, узор PIN-кода не рисовался и застыл на полпути
@@ -636,4 +639,61 @@ function update() {
   render();
 }
 
-enter();
+// --- LanDrop выключен: страница открылась из памяти браузера ---
+
+const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+let litAt; // когда LanDrop ответил и буква стала загораться
+
+function drawOff() {
+  const canvas = $('off').querySelector('canvas');
+  const width = canvas.width = innerWidth < 600 ? 25 : 33;
+  const height = canvas.height = 19;
+  const left = (width - 9) / 2;
+  const now = performance.now();
+  const lit = !litAt ? 0 : animation.checked ? (now - litAt) / 900 : 1;
+  const context = canvas.getContext('2d');
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const random = noise(x, y);
+      const isLetter = x >= left && y >= 4 && y <= 14 && (x < left + 3 || (x < left + 9 && y >= 12));
+      if (!isLetter && random <= 0.9) continue;
+      const glow = animation.checked ? Math.sin(now / 900 + random * 6.28) : 0;
+      if (!isLetter) context.fillStyle = 'rgb(255 255 255 / 0.05)';
+      else if (lit >= (1 - y / height) * 0.6 + random * 0.4) context.fillStyle = PIN_TEXTURE.colors[Math.floor(random * 3)];
+      else context.fillStyle = `rgb(201 242 107 / ${0.2 + 0.08 * glow})`;
+      context.fillRect(x, y, 1, 1);
+    }
+  }
+}
+
+function showOff() {
+  if (!$('off').hidden) return;
+  $('off').hidden = false;
+  drawOff();
+  const timer = setInterval(() => { if ($('off').hidden) clearInterval(timer); else drawOff(); }, 90);
+}
+
+// Страница могла открыться из памяти: ждём сам LanDrop, а если он обновился или по этому адресу уже не он, берём новую.
+async function start() {
+  const slow = setTimeout(showOff, 1500); // в чужой сети ответа можно ждать минуту
+  let page;
+  while (page === undefined) {
+    try {
+      page = await (await fetch('/?now', { cache: 'no-store', signal: AbortSignal.timeout?.(5000) })).text();
+    } catch {
+      showOff();
+      await pause(1500);
+    }
+  }
+  clearTimeout(slow);
+  if (!page.includes(version)) { location.reload(); return; }
+  if (!$('off').hidden) {
+    litAt = performance.now();
+    $('off').classList.add('on');
+    $('off').querySelector('h1').textContent = 'Подключаюсь…';
+    await pause(animation.checked ? 1000 : 0);
+  }
+  enter();
+}
+
+start();

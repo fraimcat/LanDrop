@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::Write;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
@@ -243,6 +244,16 @@ fn content_disposition(name: &str) -> String {
 }
 
 fn full(body: impl Into<Bytes>) -> Body { Full::new(body.into()).map_err(|e: Infallible| match e {}).boxed_unsync() }
+
+const CLIENT: &[u8] = include_bytes!("../public/client.js");
+const STYLE: &[u8] = include_bytes!("../public/style.css");
+const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
+static PAGE: LazyLock<String> = LazyLock::new(|| {
+    let page = include_str!("../public/index.html");
+    let mut hasher = DefaultHasher::new();
+    (page, CLIENT, STYLE, ICON).hash(&mut hasher);
+    page.replace("{version}", &format!("{:016x}", hasher.finish()))
+});
 
 fn reply(status: StatusCode, content_type: &'static str, body: Body) -> Response<Body> {
     let mut res = Response::new(body);
@@ -768,15 +779,18 @@ impl App {
         let path = req.uri().path().to_owned();
         if req.method() == Method::GET {
             let file: Option<(&str, &'static [u8])> = match path.as_str() {
-                "/" => Some(("text/html; charset=utf-8", include_bytes!("../public/index.html"))),
-                "/client.js" => Some(("text/javascript; charset=utf-8", include_bytes!("../public/client.js"))),
-                "/style.css" => Some(("text/css; charset=utf-8", include_bytes!("../public/style.css"))),
-                "/icon.png" => Some(("image/png", include_bytes!("../assets/icon-256.png"))),
+                "/" => Some(("text/html; charset=utf-8", PAGE.as_bytes())),
+                "/client.js" => Some(("text/javascript; charset=utf-8", CLIENT)),
+                "/style.css" => Some(("text/css; charset=utf-8", STYLE)),
+                "/icon.png" => Some(("image/png", ICON)),
                 _ => None,
             };
             if let Some((content_type, body)) = file {
-                // no-store: с no-cache Safari после обновления брал старый скрипт из памяти
                 let mut res = reply(StatusCode::OK, content_type, full(body));
+                // Браузер хранит страницу, чтобы открыть её и при выключенном LanDrop. Устаревшую она заменяет сама, а у файлов с ?v= новое содержимое — новый адрес.
+                if path == "/" || req.uri().query().is_some_and(|q| q.starts_with("v=")) {
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("max-age=31536000"));
+                }
                 res.headers_mut().insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_str(&format!("default-src 'self'; img-src 'self' {}; frame-ancestors 'none'", self.address().unwrap_or_default())).unwrap());
                 return Ok(res);
             }

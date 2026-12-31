@@ -5,16 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>LanDrop</title>
-  <link rel="icon" href="/icon.png">
-  <link rel="apple-touch-icon" href="/icon.png">
-  <link rel="stylesheet" href="/style.css">
-  <script src="/client.js" defer></script>
+  <link rel="icon" href="/icon.png?v={version}">
+  <link rel="apple-touch-icon" href="/icon.png?v={version}">
+  <link rel="stylesheet" href="/style.css?v={version}">
+  <script src="/client.js?v={version}" defer></script>
 </head>
 <body>
   <p id="offline" class="offline" role="status" hidden>Нет связи с компьютером. Переподключаюсь…</p>
 
+  <main id="off" hidden>
+    <canvas aria-hidden="true"></canvas>
+    <div role="status">
+      <h1>LanDrop не запущен</h1>
+      <p>Откройте его на компьютере, и страница подключится сама.</p>
+    </div>
+    <p class="hint">Уже открыт? Проверьте, что оба устройства в одной сети Wi-Fi.</p>
+  </main>
+
   <main id="login" hidden>
-    <h1><img src="/icon.png" alt="">LanDrop</h1>
+    <h1><img src="/icon.png?v={version}" alt="">LanDrop</h1>
     <form id="login-form">
       <label for="pin">PIN-код с экрана компьютера</label>
       <div class="pin-field">
@@ -28,7 +37,7 @@
 
   <main id="app" hidden>
     <header>
-      <h1><img src="/icon.png" alt="LanDrop"></h1>
+      <h1><img src="/icon.png?v={version}" alt="LanDrop"></h1>
       <label class="me"><span>Вы</span><input id="name" aria-label="Имя этого устройства" maxlength="40" autocomplete="off" enterkeyhint="done"></label>
     </header>
 

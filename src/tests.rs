@@ -611,3 +611,21 @@ async fn two_computers_behind_one_address_both_remember_the_device() {
         assert_eq!(server.call("POST", "/api/name", &[("Cookie", cookie)], r#"{"name":"Телефон"}"#).await.status, status);
     }
 }
+
+/// Страница открывается и при выключенном LanDrop, но ответы сервера браузер хранить не должен.
+#[tokio::test(flavor = "multi_thread")]
+async fn browser_keeps_the_page_but_not_the_answers() {
+    let server = start(|_| {}).await;
+    let get = async |path: &str| server.call("GET", path, &[], "").await;
+    let page = get("/").await;
+    let html = String::from_utf8(page.body.to_vec()).unwrap();
+    let version = html.split_once("/client.js").unwrap().1.split_once('"').unwrap().0;
+    assert!(version.starts_with("?v=") && version.len() > 10 && !html.contains("{version}"));
+    assert_eq!(page.headers["cache-control"], "max-age=31536000");
+    for file in ["/client.js", "/style.css", "/icon.png"] {
+        assert!(html.contains(&format!("{file}{version}")));
+        assert_eq!(get(&format!("{file}{version}")).await.headers["cache-control"], "max-age=31536000");
+        assert_eq!(get(file).await.headers["cache-control"], "no-store");
+    }
+    assert_eq!(get("/api/address").await.headers["cache-control"], "no-store");
+}
