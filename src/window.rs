@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::accesskit::Role;
-use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Side, Sizing, Spring, Style, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Appearance, Attention, Bitmap, Color, Context, CursorIcon, FileDialog, IconName, Key, Motion, Offscreen, Options, Place, Rect, Response, Shortcut, Side, Sizing, Spring, Style, TextScale, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
@@ -21,6 +21,9 @@ const QR: f32 = 216.0;
 const SMALL_QR: f32 = 76.0;
 const SMALL_PIN: f32 = 26.0;
 const PIN_GAP: f32 = 6.0;
+/// Кнопка темы и время, за которое новая тема расходится от неё кругом.
+const THEME: f32 = 40.0;
+const TURN: f32 = 0.55;
 const LIME: Color = Color::hex(0xc9f26b);
 const INK: Color = Color::hex(0x1b2705);
 const WHITE: Color = Color::hex(0xffffff);
@@ -60,11 +63,45 @@ impl cpui::App for Window {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         match &mut self.server {
-            Ok(screen) => screen.ui(ui),
+            // Окно рисует само себя в другой теме, в память.
+            Ok(screen) if screen.drawing => screen.main(ui),
+            Ok(screen) => {
+                screen.ui(ui);
+                if std::mem::take(&mut screen.turn) { self.turn(ui) }
+            }
             Err(message) => ui.column().fill().p(24).items_center().justify_center().children(|ui| {
                 ui.text(message).w_fill().text_align(Align::Center).selectable();
             }),
         }
+    }
+}
+
+impl Window {
+    /// Меняет тему: готовит окно в новой теме картинкой, а Screen::ui открывает её кругом поверх прежнего.
+    fn turn(&mut self, ui: &mut Ui<'_>) {
+        let dark = !ui.theme().is_dark();
+        let (width, height) = ui.window_size();
+        let picture = self.server.as_ref().is_ok_and(|screen| screen.animated).then(|| {
+            let mut target = Offscreen::new(width, height, ui.scale_factor()).ok()?;
+            let mut context = Context::new(theme(dark));
+            context.set_text_scale(TextScale::Fixed(ui.theme().text_scale));
+            if let Ok(screen) = &mut self.server { screen.drawing = true }
+            // Первый кадр узнаёт размеры, второй прокручивает список туда же, где он в окне.
+            for _ in 0..3 { context.frame(&mut target, self); }
+            if let Ok(screen) = &mut self.server { screen.drawing = false }
+            let shot = target.snapshot();
+            let rgba: Vec<u8> = shot.pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]).collect();
+            Bitmap::from_rgba(shot.width, shot.height, rgba)
+        }).flatten();
+        let Ok(screen) = &mut self.server else { return };
+        if let Some(picture) = picture {
+            // Заголовок окна меняется сразу, содержимое под кругом до конца остаётся прежним. Ещё система
+            // сообщает свою тему с опозданием: смени мы её в конце, мелькнуло бы окно в старых цветах.
+            ui.set_themes(still(!dark), still(!dark));
+            screen.next = Some((picture, Instant::now()));
+        }
+        screen.set_dark(ui, dark);
+        ui.request_repaint();
     }
 }
 
@@ -74,6 +111,10 @@ pub struct Screen {
     urls: Vec<String>,
     name: String,
     text: String,
+    /// В поле текста больше одной строки.
+    two_rows: bool,
+    /// Курсор стоит в поле текста.
+    typing: bool,
     selected: Selected,
     /// Файлы из меню Finder или Проводника, которым ещё не выбрали получателя.
     staged: Vec<PathBuf>,
@@ -102,6 +143,16 @@ pub struct Screen {
     pasted: Option<Instant>,
     /// Картинки, вставленные из буфера; папка удаляется вместе с окном.
     pictures: Option<tempfile::TempDir>,
+    /// Тёмная ли тема у системы: узнаём при запуске, пока не включили свою.
+    system_dark: Option<bool>,
+    /// Нажали кнопку темы.
+    turn: bool,
+    /// Окно рисуется в память, а не на экран.
+    drawing: bool,
+    /// Окно в новой теме и когда её круг начал расти.
+    next: Option<(Bitmap, Instant)>,
+    /// Насколько прокручено содержимое.
+    scrolled: f32,
 }
 
 /// Кому отправлять: id устройств.
@@ -139,7 +190,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None, system_dark: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -161,11 +212,57 @@ impl Screen {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.focused = ui.window_focused();
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
+        if self.system_dark.is_none() {
+            self.system_dark = Some(ui.theme().is_dark());
+            if let Some(dark) = [true, false].into_iter().find(|&dark| host::saved(theme_name(dark))) { self.set_dark(ui, dark) }
+        }
+        if self.next.take_if(|(_, since)| since.elapsed().as_secs_f32() >= TURN).is_some() {
+            ui.set_themes(still(false), still(true));
+            ui.set_themes(theme(false), theme(true));
+        }
         let searching = self.host.app.searching();
         let ready = ui.animate("ready", if searching { 0.0 } else { 1.0 });
         // Начатую передачу сообщение не закрывает.
         if let Some(url) = self.host.app.other().filter(|_| !self.host.app.busy()) { self.elsewhere(ui, &url) } else if !searching { self.main(ui) }
         if ready < 1.0 { self.splash(ui, 1.0 - ready) }
+        if let Some((picture, since)) = &self.next {
+            let (width, height) = ui.window_size();
+            let time = (since.elapsed().as_secs_f32() / TURN).min(1.0);
+            let (x, y) = (MARGIN + THEME / 2.0, height - MARGIN - THEME / 2.0);
+            let radius = (width - x).hypot(y) * time * time * (3.0 - 2.0 * time);
+            ui.overlay(Place::Fill).children(|ui| {
+                ui.stack().absolute().left(x - radius).top(y - radius).w(radius * 2.0).h(radius * 2.0).rounded(radius).overflow_hidden().children(|ui| {
+                    ui.stack().absolute().left(radius - x).top(radius - y).children(|ui| { ui.image(picture).size(width, height); });
+                });
+            });
+            ui.request_repaint();
+        }
+    }
+
+    /// Тема как у системы не запоминается: окно и дальше меняется вместе с ней.
+    fn set_dark(&mut self, ui: &mut Ui<'_>, dark: bool) {
+        let own = self.system_dark != Some(dark);
+        ui.set_appearance(match dark { _ if !own => Appearance::System, true => Appearance::Dark, false => Appearance::Light });
+        for name in [true, false] { host::save(theme_name(name), own && name == dark) }
+    }
+
+    /// Солнце зовёт светлую тему, луна — тёмную.
+    fn theme_button(&mut self, ui: &mut Ui<'_>) {
+        const SUN: [u16; 12] = [0x060, 0x462, 0x204, 0x0f0, 0x1f8, 0xdfb, 0xdfb, 0x1f8, 0x0f0, 0x204, 0x462, 0x060];
+        const MOON: [u16; 12] = [0x0e0, 0x380, 0x700, 0x700, 0xf00, 0xf00, 0xf81, 0xfc7, 0x7fe, 0x7fe, 0x3fc, 0x0f0];
+        let theme = ui.theme();
+        let (art, label) = if theme.is_dark() { (SUN, "Светлая тема") } else { (MOON, "Тёмная тема") };
+        ui.stack().absolute().bottom(MARGIN).left(MARGIN).children(|ui| {
+            let button = ui.canvas(THEME, THEME).rounded(theme.radius).keys(&[Key::Enter, Key::Space]).aria_role(Role::Button).aria_label(label).paint(|p| {
+                p.rounded(Rect::new(0.0, 0.0, THEME, THEME), theme.radius, theme.border);
+                p.rounded(Rect::new(1.0, 1.0, THEME - 2.0, THEME - 2.0), theme.radius - 1.0, theme.surface);
+                for (y, row) in art.iter().enumerate() {
+                    for x in (0..12).filter(|x| row >> (11 - x) & 1 == 1) { p.rect(Rect::new(8.0 + x as f32 * 2.0, 8.0 + y as f32 * 2.0, 2.0, 2.0), theme.foreground) }
+                }
+            });
+            if button.hovered() { ui.set_cursor(CursorIcon::Pointer) }
+            if self.next.is_none() && (button.clicked() || ui.key_pressed_on(&button, Key::Enter) || ui.key_pressed_on(&button, Key::Space)) { self.turn = true }
+        });
     }
 
     /// Пока не известно, открыт ли LanDrop на другом компьютере: иначе обычное окно мелькнуло бы перед сообщением об этом.
@@ -211,13 +308,16 @@ impl Screen {
         let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
         ui.stack().fill().children(|ui| {
             ui.row().fill().p(MARGIN).pr(4.0 + (PANEL + MARGIN) * (1.0 - k)).children(|ui| {
-                // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки, снизу — чтобы конец списка выходил из-под QR-кода.
-                ui.scroll().w_fill().h_fill().pr(16).pb((SMALL_QR + PIN_GAP + SMALL_PIN + 16.0) * k).gap(24).children(|ui| {
+                // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки, снизу — чтобы конец списка выходил из-под кнопки темы и QR-кода.
+                let below = THEME + 16.0 + (SMALL_QR + PIN_GAP + SMALL_PIN - THEME) * k;
+                let (_, area) = ui.scroll().w_fill().h_fill().pr(16).pb(below).gap(24).children_with_response(|ui| {
                     self.send(ui, &view);
                     self.feed(ui, &view);
                 });
+                if self.drawing { ui.set_scroll_offset(&area, self.scrolled) } else if let Some(now) = ui.scroll_metrics(&area) { self.scrolled = now.offset }
             });
             self.connect(ui, k);
+            self.theme_button(ui);
         });
         self.known(ui);
         let shown = ui.animate("drop", if ui.files_hovering() { 1.0 } else { 0.0 });
@@ -275,13 +375,31 @@ impl Screen {
             for dialog in ["files", "folder"] { paths.extend_from_slice(ui.file_dialog_result(dialog).unwrap_or_default()) }
             if !paths.is_empty() { self.send_files(&to, &paths) }
             ui.row().w_fill().gap(8).children(|ui| {
-                // Высота с запасом: по своим расчётам библиотека показывает полосу прокрутки и у пустого поля.
+                // Рамка своя: в рамке библиотеки текст либо стоит не посередине, либо получает лишнюю полосу прокрутки.
+                // Поле внутри всегда на две строки, а рамка его обрезает: вторая строка плавно открывается, и текст не прыгает.
+                let rows = ui.animate_with("rows", if self.two_rows { 1.0 } else { 0.0 }, Motion::new(0.16).cubic_bezier(0.2, 0.0, 0.0, 1.0));
+                let height = 36.0 + 21.0 * rows;
+                // Забираем Enter до поля, чтобы он отправлял; с Shift он достаётся полю и переносит строку.
+                let enter = self.typing && !ui.input().shift && ui.take_key(Key::Enter);
                 let before = self.text.clone();
-                let field = ui.textarea(&mut self.text).multiline(2).h(56).w_fill().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка").response();
+                let theme = ui.theme();
+                let frame = ui.container(Style::row().w_fill().h(height).px(10).pt(9.5).items_start().overflow_hidden().bg(theme.surface).rounded(theme.radius).border(1, theme.border));
+                let (field, frame) = frame.hover(|s| s.border(1, theme.border_strong)).focus_within(|s| s.border(1, theme.accent).ring(3, theme.ring)).children_with_response(|ui| {
+                    ui.textarea(&mut self.text).multiline(2).h(42).w_fill().unframed().max_length(MAX_TEXT).placeholder("Текст или ссылка").aria_label("Текст или ссылка").response()
+                });
+                self.typing = field.focused();
+                if frame.hovered() { ui.set_cursor(CursorIcon::Text) }
+                if frame.clicked() { ui.focus(&field) }
                 if field.pasted() || ui.shortcut_pressed(Shortcut::command('v')) { self.paste(ui, &to, field.pasted().then_some(before)) }
-                let tall = Theme { control_height: 56.0, ..ui.theme() };
-                let send = ui.with_theme(tall, |ui| ui.button("Отправить").disabled(!ready || self.text.trim().is_empty()).clicked());
-                if send {
+                let two_rows = ui.scroll_metrics(&field).map_or(self.two_rows, |text| text.extent > 30.0);
+                if two_rows != self.two_rows {
+                    self.two_rows = two_rows;
+                    ui.request_repaint();
+                }
+                let tall = Theme { control_height: height, ..ui.theme() };
+                let sendable = ready && !self.text.trim().is_empty();
+                let send = ui.with_theme(tall, |ui| ui.button("Отправить").disabled(!sendable).clicked());
+                if send || (enter && sendable) {
                     let text = self.text.clone();
                     self.send_text(&to, &text);
                     if self.error.is_empty() { self.text.clear() }
@@ -748,16 +866,23 @@ fn pin(ui: &mut Ui<'_>, pin: &str, name: Option<&str>, welcoming: bool) {
     });
 }
 
+fn theme_name(dark: bool) -> &'static str { if dark { "dark" } else { "light" } }
+
+fn theme(dark: bool) -> Theme {
+    let (theme, background, surface) = if dark { (Theme::dark(), 0x0b0b0d, 0x1d1d22) } else { (Theme::light(), 0xececef, 0xffffff) };
+    let mut theme = theme.with_accent(LIME).with_radius(14.0);
+    theme.background = Color::hex(background);
+    theme.surface = Color::hex(surface);
+    theme.accent_foreground = INK;
+    theme
+}
+
+/// Тема без движения: круг уже всё показал, а библиотека при смене темы ещё раз плавно сменила бы цвета.
+fn still(dark: bool) -> Theme { Theme { motion: 0.0, ..theme(dark) } }
+
 pub fn run(server: Result<Screen, String>, waker: watch::Sender<Option<Waker>>) -> Result<(), cpui::Error> {
-    let themed = |theme: Theme, background, surface| {
-        let mut theme = theme.with_accent(LIME).with_radius(14.0);
-        theme.background = Color::hex(background);
-        theme.surface = Color::hex(surface);
-        theme.accent_foreground = INK;
-        theme
-    };
     let options = Options::new("LanDrop").centered().app_id("landrop")
-        .themes(themed(Theme::light(), 0xececef, 0xffffff), themed(Theme::dark(), 0x0b0b0d, 0x1d1d22))
+        .themes(theme(false), theme(true))
         .icon(logo());
     let options = if server.is_ok() { options.size(820, 660).min_size(700, 620) } else { options.size(330, 200).resizable(false) };
     cpui::run(options, Window { server, waker })

@@ -4,7 +4,7 @@
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,13 +16,16 @@ const SERVICE: &str = "_landrop._tcp.local.";
 const HOST: &str = "landrop.local.";
 
 /// Пока это значение живо, имя работает.
-pub struct Name(ServiceDaemon);
+pub struct Name(ServiceDaemon, Arc<State>);
 
-enum Event { Found(ServiceEvent), Own(DaemonEvent) }
+#[derive(Default)]
+struct State { ours: AtomicBool, closed: AtomicBool }
+
+enum Event { Found(ServiceEvent), Own(DaemonEvent), Freed }
 
 /// changed получает наш адрес, когда имя занято нами, и адрес другого LanDrop, когда оно занято им. Первый вызов значит, что поиск закончен.
 pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Send + 'static) -> mdns_sd::Result<Name> {
-    let name = Name(ServiceDaemon::new()?);
+    let name = Name(ServiceDaemon::new()?, Arc::default());
     let daemon = name.0.clone();
     daemon.disable_interface(IfKind::IPv6)?; // сервер слушает только IPv4
     let (own, found) = (daemon.monitor()?, daemon.browse(SERVICE)?);
@@ -32,15 +35,16 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
     let me = service.get_fullname().to_owned();
     let (send, events) = mpsc::channel();
     let also = send.clone();
+    let freed = send.clone();
     let listen = move |found: mdns_sd::Receiver<ServiceEvent>| {
         let send = also.clone();
         thread::spawn(move || for event in found { if send.send(Event::Found(event)).is_err() { return } });
     };
     thread::spawn(move || for event in own { if send.send(Event::Own(event)).is_err() { return } });
     listen(found);
-    let answering = Arc::new(AtomicBool::new(false));
-    let held = Arc::downgrade(&answering);
-    thread::spawn(move || if let Err(e) = answer_directly(&held) { eprintln!("Имя landrop.local отвечает только всей сети сразу: {e}") });
+    let state = name.1.clone();
+    let shared = state.clone();
+    thread::spawn(move || if let Err(e) = answer_directly(&shared, || { let _ = freed.send(Event::Freed); }) { eprintln!("Имя landrop.local отвечает только всей сети сразу: {e}") });
     thread::spawn(move || {
         let mut other: Option<(String, String)> = None; // запись другого LanDrop и его адрес
         let mut ours = false;
@@ -48,7 +52,7 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
         let mut pause = Duration::from_millis(170);
         let mut repeats = 2;
         loop {
-            answering.store(ours, Ordering::Relaxed);
+            state.ours.store(ours, Ordering::Relaxed);
             let event = if ours || other.is_some() { events.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { events.recv_timeout(pause) };
             match event {
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -58,6 +62,7 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     ours = daemon.register(service.clone()).is_ok();
+                    pause = Duration::from_secs(5); // не вышло или уступили — следующая попытка позже
                     changed(None, None); // других нет, а своё имя появится чуть позже
                 }
                 Ok(Event::Found(ServiceEvent::ServiceResolved(s))) if s.host.eq_ignore_ascii_case(HOST) && !s.fullname.eq_ignore_ascii_case(&me) => {
@@ -71,14 +76,19 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
                 }
                 Ok(Event::Found(ServiceEvent::ServiceRemoved(_, gone))) if other.as_ref().is_some_and(|o| o.0.eq_ignore_ascii_case(&gone)) => {
                     other = None;
-                    pause = Duration::from_secs(1);
+                    pause = Duration::ZERO;
+                    if !ours { changed(None, None) }
+                }
+                // То же прощание, но услышанное сразу: библиотека сообщает о нём через секунду.
+                Ok(Event::Freed) if other.is_some() => {
+                    other = None;
+                    pause = Duration::ZERO;
                     if !ours { changed(None, None) }
                 }
                 // Имя заняли раньше нас: уступаем, landrop-2.local никто не знает.
                 Ok(Event::Own(DaemonEvent::NameChange(change))) if ours && change.rr_type == RRType::A => {
                     let _ = daemon.unregister(&me);
                     ours = false;
-                    pause = Duration::from_secs(5);
                     changed(None, other.clone().map(|o| o.1));
                 }
                 Ok(Event::Own(DaemonEvent::Announce(..))) if ours => changed(Some(format!("http://{}:{port}", HOST.trim_end_matches('.'))), None),
@@ -90,10 +100,10 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
 }
 
 /// Отвечает лично тому, кто об этом просит, как iPhone. Библиотека отвечает только всей сети сразу, а такие ответы Wi-Fi теряет,
-/// и телефон находил LanDrop не с первого раза. По той же причине первые секунды повторяет, что LanDrop появился: библиотека
-/// говорит это дважды, а кто пропустил, спросит снова не скоро: паузы между вопросами растут до минуты.
-/// Работает, пока жив тот, кто держит ours.
-fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
+/// и телефон находил LanDrop не с первого раза. По той же причине повторяет, что LanDrop здесь: библиотека говорит это дважды,
+/// а кто пропустил или спал, спросит снова не скоро: паузы между вопросами растут до минуты.
+/// freed вызывается, когда LanDrop на другом компьютере прощается.
+fn answer_directly(state: &State, freed: impl Fn()) -> std::io::Result<()> {
     const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
     socket.set_reuse_address(true)?;
@@ -103,10 +113,10 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
     let socket = UdpSocket::from(socket);
     socket.set_ttl(255)?; // с другим ответ не примут
     socket.set_multicast_ttl_v4(255)?;
-    socket.set_read_timeout(Some(Duration::from_millis(500)))?;
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
     let (mut packet, mut networks, mut checked) = ([0; 9000], Vec::new(), None::<Instant>);
-    let (mut told, mut last) = (0, Instant::now());
-    while let Some(ours) = ours.upgrade() {
+    let (mut told, mut last) = (0, None::<Instant>);
+    while !state.closed.load(Ordering::Relaxed) {
         // Wi-Fi могли сменить; повторный вход в ту же группу просто вернёт ошибку.
         if checked.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
             checked = Some(Instant::now());
@@ -114,10 +124,12 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
                 .filter_map(|i| match i.addr { IfAddr::V4(a) if !a.is_loopback() => Some((a.ip, a.netmask)), _ => None }).collect();
             for (ip, _) in &networks { let _ = socket.join_multicast_v4(&GROUP, ip); }
         }
-        if !ours.load(Ordering::Relaxed) {
-            (told, last) = (0, Instant::now()); // первое объявление через секунду: до этого имя ещё проверяется
-        } else if told < 10 && last.elapsed() >= Duration::from_secs(1) {
-            (told, last) = (told + 1, Instant::now());
+        // Первые 10 секунд чаще: тогда его и ждут.
+        let every = Duration::from_millis(if told < 20 { 500 } else { 2000 });
+        if !state.ours.load(Ordering::Relaxed) {
+            (told, last) = (0, None);
+        } else if last.is_none_or(|at| at.elapsed() >= every) {
+            (told, last) = (told + 1, Some(Instant::now()));
             for (ip, _) in &networks {
                 if SockRef::from(&socket).set_multicast_if_v4(ip).is_ok() { let _ = socket.send_to(&answer(*ip), (GROUP, 5353)); }
             }
@@ -126,7 +138,8 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
             thread::sleep(Duration::from_millis(10)); // ошибка сети может повторяться без ожидания
             continue;
         };
-        if !ours.load(Ordering::Relaxed) || from.port() != 5353 || !asks_directly(&packet[..len]) { continue }
+        if says_goodbye(&packet[..len]) { freed() }
+        if state.closed.load(Ordering::Relaxed) || !state.ours.load(Ordering::Relaxed) || from.port() != 5353 || !asks_directly(&packet[..len]) { continue }
         // Адрес той сети, из которой спросили.
         let near = networks.iter().find(|(ip, mask)| ip != from.ip() && ip.to_bits() & mask.to_bits() == from.ip().to_bits() & mask.to_bits());
         if let Some((ip, _)) = near { let _ = socket.send_to(&answer(*ip), from); }
@@ -134,33 +147,52 @@ fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
     Ok(())
 }
 
+fn short(packet: &[u8], at: usize) -> Option<u16> { Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?])) }
+
+/// Имя и место после него. Повтор имени записывают ссылкой на первое.
+fn read_name(packet: &[u8], start: usize) -> Option<(String, usize)> {
+    let (mut at, mut end, mut text) = (start, None, String::new());
+    for _ in 0..64 {
+        match *packet.get(at)? as usize {
+            0 => return Some((text, end.unwrap_or(at + 1))),
+            len @ 1..64 => {
+                text.push_str(&String::from_utf8_lossy(packet.get(at + 1..at + 1 + len)?));
+                text.push('.');
+                at += 1 + len;
+            }
+            192.. => { end = end.or(Some(at + 2)); at = (short(packet, at)? & 0x3fff) as usize; }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Просят ли в вопросе о нашем имени ответить лично (RFC 6762, раздел 5.4).
 fn asks_directly(packet: &[u8]) -> bool {
-    let short = |at: usize| Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]));
-    // Имя и место после него. Повтор имени записывают ссылкой на первое.
-    let name = |start: usize| {
-        let (mut at, mut end, mut text) = (start, None, String::new());
-        for _ in 0..64 {
-            match *packet.get(at)? as usize {
-                0 => return Some((text, end.unwrap_or(at + 1))),
-                len @ 1..64 => {
-                    text.push_str(&String::from_utf8_lossy(packet.get(at + 1..at + 1 + len)?));
-                    text.push('.');
-                    at += 1 + len;
-                }
-                192.. => { end = end.or(Some(at + 2)); at = (short(at)? & 0x3fff) as usize; }
-                _ => return None,
-            }
+    let find = || {
+        if short(packet, 2)? & 0x8000 != 0 { return None } // это ответ, а не вопрос
+        let mut at = 12;
+        for _ in 0..short(packet, 4)? {
+            let (text, end) = read_name(packet, at)?;
+            if text.eq_ignore_ascii_case(HOST) && short(packet, end + 2)? & 0x8000 != 0 { return Some(()) }
+            at = end + 4;
         }
         None
     };
+    find().is_some()
+}
+
+/// Прощается ли LanDrop: у записи о нём (PTR) срок стал нулевым (RFC 6762, раздел 10.1).
+fn says_goodbye(packet: &[u8]) -> bool {
     let find = || {
-        if short(2)? & 0x8000 != 0 { return None } // это ответ, а не вопрос
+        if short(packet, 2)? & 0x8000 == 0 { return None }
         let mut at = 12;
-        for _ in 0..short(4)? {
-            let (text, end) = name(at)?;
-            if text.eq_ignore_ascii_case(HOST) && short(end + 2)? & 0x8000 != 0 { return Some(()) }
-            at = end + 4;
+        for _ in 0..short(packet, 4)? { at = read_name(packet, at)?.1 + 4 }
+        for _ in 0..short(packet, 6)? {
+            let (text, end) = read_name(packet, at)?;
+            let ttl = (short(packet, end + 4)?, short(packet, end + 6)?);
+            if text.eq_ignore_ascii_case(SERVICE) && short(packet, end)? == 12 && ttl == (0, 0) { return Some(()) }
+            at = end + 10 + short(packet, end + 8)? as usize;
         }
         None
     };
@@ -178,6 +210,7 @@ fn answer(ip: Ipv4Addr) -> Vec<u8> {
 impl Drop for Name {
     /// Прощается с сетью: иначе устройства ещё искали бы LanDrop на прежнем месте.
     fn drop(&mut self) {
+        self.1.closed.store(true, Ordering::Relaxed); // иначе после прощания он ещё успел бы сказать, что здесь
         if let Ok(done) = self.0.shutdown() { let _ = done.recv_timeout(Duration::from_secs(1)); }
     }
 }
@@ -204,5 +237,21 @@ mod tests {
         let whole = ask(HOST, 0x80, 0);
         for len in 0..whole.len() { assert!(!asks_directly(&whole[..len])) }
         assert!(!asks_directly(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 192, 12, 0, 1, 0x80, 1]));
+    }
+
+    #[test]
+    fn a_goodbye_is_a_landrop_record_with_no_time_left() {
+        let record = |service: &str, ttl: u8, flags: u8| {
+            let mut p = vec![0, 0, flags, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+            for part in service.trim_end_matches('.').split('.') { p.push(part.len() as u8); p.extend(part.as_bytes()) }
+            p.extend([0, 0, 12, 0, 1, 0, 0, 0, ttl, 0, 4, 1, b'x', 192, 12]);
+            p
+        };
+        assert!(says_goodbye(&record(SERVICE, 0, 0x84)));
+        assert!(!says_goodbye(&record(SERVICE, 120, 0x84)), "объявление");
+        assert!(!says_goodbye(&record(SERVICE, 0, 0)), "вопрос");
+        assert!(!says_goodbye(&record("_other._tcp.local.", 0, 0x84)));
+        let whole = record(SERVICE, 0, 0x84);
+        for len in 0..30 { assert!(!says_goodbye(&whole[..len])) }
     }
 }

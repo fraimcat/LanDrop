@@ -10,7 +10,11 @@
   --track: #1d1d22;
   --go: #c9f26b;
   --on-go: #1b2705;
+  --focus: #5d7f10; /* лайм на светлом фоне не виден */
+  --sun: none;
+  --moon: block;
 }
+/* Условие меняет кнопка темы, см. setTheme */
 @media (prefers-color-scheme: dark) {
   :root {
     --page: #0b0b0d;
@@ -19,6 +23,9 @@
     --soft: #a3a3ad;
     --chip: #1d1d22;
     --error: #ff8b8f;
+    --focus: var(--go);
+    --sun: block;
+    --moon: none;
   }
 }
 
@@ -58,7 +65,8 @@ button {
 button:active:not(:disabled) { transform: scale(0.98); }
 .solid, .accept { background: var(--go); color: var(--on-go); }
 .solid:disabled { background: var(--chip); color: var(--soft); cursor: default; }
-:focus-visible { outline: 3px solid #5c84ff; outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#name:focus-visible, #text:focus-visible { outline-offset: 0; }
 
 .offline { position: sticky; top: 0; z-index: 1; padding: 0.75rem 1rem; background: var(--go); color: var(--on-go); font-weight: 600; text-align: center; }
 
@@ -75,7 +83,7 @@ button:active:not(:disabled) { transform: scale(0.98); }
 #login h1 { display: flex; align-items: center; gap: 0.25em; font-size: 2.75rem; letter-spacing: -0.045em; line-height: 1; }
 #login-form { display: grid; gap: 0.875rem; }
 .pin-field { position: relative; container-type: inline-size; height: 6rem; overflow: hidden; overflow: clip; background: var(--track); border-radius: 1.25rem; }
-.pin-field:focus-within { outline: 3px solid #5c84ff; outline-offset: 2px; }
+.pin-field:focus-within { outline: 2px solid var(--focus); outline-offset: 2px; }
 .pin-field canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 #pin {
   position: relative;
@@ -107,7 +115,7 @@ button:active:not(:disabled) { transform: scale(0.98); }
   gap: 2.25rem;
   max-width: 66rem;
   margin: 0 auto;
-  padding: 1rem max(1rem, env(safe-area-inset-right)) calc(3rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  padding: 1rem max(1rem, env(safe-area-inset-right)) calc(5.5rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
 }
 header { display: flex; align-items: center; justify-content: space-between; gap: 1.5rem; }
 .me { display: flex; align-items: center; justify-content: flex-end; gap: 0.625rem; min-width: 0; }
@@ -137,14 +145,14 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 /* Вторая половина рамки внутри: иначе кнопка росла бы при выборе и сдвигала соседние. */
 .device:has(:checked) { background: var(--chip); border-color: var(--go); box-shadow: inset 0 0 0 1px var(--go); color: var(--ink); }
 @media (forced-colors: active) { .device:has(:checked) { border-color: Highlight; } }
-.device:has(:focus-visible) { outline: 3px solid #5c84ff; outline-offset: 2px; }
+.device:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
 #no-devices { max-width: 24rem; font-size: 1.375rem; font-weight: 600; letter-spacing: -0.02em; line-height: 1.25; }
 button:disabled { color: var(--soft); cursor: default; }
 .pick { display: flex; gap: 0.5rem; margin-top: 1.25rem; }
 .pick button { min-height: 3.75rem; border-radius: 1.25rem; font-size: 1.125rem; }
 #pick { flex: 1; }
 #text-form { display: flex; align-items: stretch; gap: 0.5rem; margin-top: 1.25rem; }
-#text { flex: 1; min-width: 0; min-height: 3rem; max-height: 9rem; padding: 0.75rem 1rem; background: var(--raised); border: 0; border-radius: 0.875rem; color: inherit; font: inherit; resize: none; }
+#text { flex: 1; min-width: 0; min-height: 3rem; max-height: calc(2.7em + 1.5rem); /* две строки */ padding: 0.75rem 1rem; background: var(--raised); border: 0; border-radius: 0.875rem; color: inherit; font: inherit; resize: none; }
 #text::placeholder { color: var(--soft); opacity: 1; }
 .title { min-height: 2.5rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
 .title h2 { margin: 0; }
@@ -233,6 +241,14 @@ body.dragging::after {
 }
 
 @media (min-width: 52rem) {
-  #app { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 3.5rem 4rem; padding: 1.75rem 2rem 4rem; }
+  #app { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 3.5rem 4rem; padding: 1.75rem 2rem 6.5rem; }
   header { grid-column: 1 / -1; }
 }
+
+/* Кнопка темы. Новая тема расходится от неё кругом */
+#theme { position: fixed; left: max(1rem, env(safe-area-inset-left)); bottom: calc(1rem + env(safe-area-inset-bottom)); display: grid; place-items: center; width: 3rem; height: 3rem; padding: 0; background: var(--raised); box-shadow: 0 0 0 1px color-mix(in srgb, var(--ink) 12%, transparent); }
+@media (min-width: 52rem) { #theme { left: 2rem; bottom: 1.75rem; } }
+#theme svg { width: 1.5rem; height: 1.5rem; fill: currentColor; shape-rendering: crispEdges; }
+#theme .sun { display: var(--sun); }
+#theme .moon { display: var(--moon); }
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }

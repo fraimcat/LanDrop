@@ -41,13 +41,31 @@ let source;
 let lastMessage = 0;
 let reconnectTimer;
 
+// Пока LanDrop не отвечает, iPhone присоединяет новые попытки к зависшей и заново адрес не ищет. Поэтому попытки короткие,
+// строго по одной и с перерывом. Изредка попытка длиннее: вдруг сеть просто медленная.
+const BREAK = 200;
+let tries = 0;
+const patience = () => { tries += 1; return tries % 20 === 10 ? 5000 : 1000; };
+let limit; // сколько ждать следующего сообщения
+
+function lost(wait) {
+  source.close();
+  source = null;
+  drain();
+  $('offline').hidden = false;
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(connect, wait);
+}
+
 function connect() {
   clearTimeout(reconnectTimer);
   source?.close();
   lastMessage = Date.now();
+  limit = patience();
   source = new EventSource(`/api/events?tab=${tab}`);
   source.onmessage = (event) => {
     lastMessage = Date.now();
+    limit = 25_000;
     $('offline').hidden = true;
     $('off').hidden = true;
     $('login').hidden = true;
@@ -68,23 +86,13 @@ function connect() {
     drain();
     redraw(); // пока экран был скрыт, узор PIN-кода не рисовался и застыл на полпути
   });
-  source.onerror = () => {
-    source.close();
-    drain();
-    $('offline').hidden = false;
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(connect, 1000);
-  };
+  source.onerror = () => lost($('offline').hidden ? BREAK : 500);
 }
 
 // Сервер пишет хотя бы раз в 10 секунд. Тишина значит, что связь пропала без ошибки (сон, смена Wi-Fi).
-// Без связи срок короче: зависшая попытка не должна мешать следующей, когда LanDrop снова запустят.
 setInterval(() => {
-  if (source && Date.now() - lastMessage > ($('offline').hidden ? 25_000 : 2500)) {
-    $('offline').hidden = false;
-    connect();
-  }
-}, 1000);
+  if (source && Date.now() - lastMessage > limit) lost(BREAK);
+}, 200);
 
 async function login(credentials) {
   $('login-error').textContent = '';
@@ -261,6 +269,12 @@ function growText() {
   $('send-text').disabled = $('pick').disabled || !text.value.trim();
 }
 $('text').addEventListener('input', growText);
+// Enter отправляет, Shift + Enter переносит строку. На телефоне Shift + Enter не нажать, там Enter переносит.
+$('text').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.shiftKey || event.isComposing || matchMedia('(pointer: coarse)').matches) return;
+  event.preventDefault();
+  if (!event.repeat && !$('send-text').disabled) $('text-form').requestSubmit();
+});
 
 // Все файлы папки, которую перетащили: [{ path, file }].
 async function readFolder(folder, prefix = '') {
@@ -401,6 +415,32 @@ animation.checked = (localStorage.getItem('animation') ?? (matchMedia('(prefers-
 animation.addEventListener('change', () => {
   localStorage.setItem('animation', animation.checked ? 'on' : 'off');
   render();
+});
+
+// Тёмные цвета лежат в стилях под условием «в системе тёмная тема». Своя тема подменяет само условие.
+const SYSTEM_DARK = '(prefers-color-scheme: dark)';
+const darkRule = [...document.styleSheets].flatMap((sheet) => [...sheet.cssRules]).find((rule) => rule.media?.mediaText === SYSTEM_DARK);
+function setTheme(theme) { // без темы — как в системе
+  darkRule.media.mediaText = { dark: 'all', light: 'not all' }[theme] ?? SYSTEM_DARK;
+  document.documentElement.style.colorScheme = theme ?? '';
+}
+setTheme(localStorage.getItem('theme'));
+
+$('theme').addEventListener('click', async () => {
+  const system = matchMedia(SYSTEM_DARK).matches ? 'dark' : 'light';
+  const theme = (localStorage.getItem('theme') ?? system) === 'dark' ? 'light' : 'dark';
+  // Тема как в системе не запоминается: страница и дальше меняется вместе с ней.
+  if (theme === system) localStorage.removeItem('theme'); else localStorage.setItem('theme', theme);
+  const change = () => setTheme(localStorage.getItem('theme'));
+  if (!animation.checked || !document.startViewTransition) return change();
+  const { left, top, width, height } = $('theme').getBoundingClientRect();
+  const [x, y] = [left + width / 2, top + height / 2];
+  const far = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  await document.startViewTransition(change).ready;
+  document.documentElement.animate(
+    { clipPath: [0, far].map((radius) => `circle(${radius}px at ${x}px ${y}px)`) },
+    { duration: 550, easing: 'cubic-bezier(.4, 0, .2, 1)', fill: 'both', pseudoElement: '::view-transition-new(root)' },
+  );
 });
 
 function draw(canvas) {
@@ -709,7 +749,6 @@ function update() {
 
 // --- LanDrop выключен: страница открылась из памяти браузера ---
 
-const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
 let litAt; // когда LanDrop ответил и буква стала загораться
 
 function drawOff() {
@@ -747,15 +786,13 @@ function showOff(connecting) {
 // Страница могла открыться из памяти: ждём сам LanDrop, а если он обновился или по этому адресу уже не он, берём новую.
 async function start() {
   // Выключенный LanDrop телефон ищет в сети несколько секунд, а в чужой сети и минуту: пустой экран выглядел бы зависшим.
-  const timers = [setTimeout(showOff, 200, true), setTimeout(showOff, 1500, false)];
+  const timers = [setTimeout(showOff, 200, true), setTimeout(showOff, 2500, false)];
   let page;
   while (page === undefined) {
     try {
-      page = await (await fetch('/?now', { cache: 'no-store', signal: AbortSignal.timeout?.(5000) })).text();
+      page = await (await fetch('/?now', { cache: 'no-store', signal: AbortSignal.timeout?.(patience()) })).text();
     } catch {
-      timers.forEach(clearTimeout);
-      showOff(false);
-      await pause(500);
+      await new Promise((resolve) => { setTimeout(resolve, BREAK); });
     }
   }
   timers.forEach(clearTimeout);
@@ -763,7 +800,6 @@ async function start() {
   if (!$('off').hidden && !$('off').classList.contains('on')) {
     litAt = performance.now();
     showOff(true);
-    await pause(animation.checked ? 1000 : 0);
   }
   enter();
 }
