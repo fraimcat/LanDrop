@@ -11,7 +11,7 @@ use tokio::sync::watch;
 use crate::host::{self, Host};
 use crate::notify;
 use crate::open as opened;
-use crate::server::{Fail, MAX_TEXT, Status, TransferView, View};
+use crate::server::{Fail, MAX_TEXT, Peer, Status, TransferView, View};
 use crate::update::{self, State, Update};
 
 const PANEL: f32 = 312.0;
@@ -74,7 +74,7 @@ pub struct Screen {
     urls: Vec<String>,
     name: String,
     text: String,
-    selected: Vec<String>,
+    selected: Selected,
     /// Файлы из меню Finder или Проводника, которым ещё не выбрали получателя.
     staged: Vec<PathBuf>,
     /// Миниатюры по id передачи и тому, серая ли; None — не прочиталась.
@@ -104,12 +104,42 @@ pub struct Screen {
     pictures: Option<tempfile::TempDir>,
 }
 
+/// Кому отправлять: id устройств.
+#[derive(Default)]
+struct Selected {
+    ids: Vec<String>,
+    /// Выбрано само, а не человеком.
+    auto: Option<String>,
+    /// В прошлый раз в сети кто-то был.
+    company: bool,
+}
+
+impl Selected {
+    /// Первое появившееся устройство выбирается само.
+    fn update(&mut self, devices: &[Peer]) {
+        let had = std::mem::replace(&mut self.company, !devices.is_empty());
+        if had || devices.iter().any(|d| self.ids.contains(&d.id)) { return }
+        if let Some(first) = devices.first() {
+            self.ids = vec![first.id.clone()];
+            self.auto = Some(first.id.clone());
+        }
+    }
+
+    fn set(&mut self, id: &str, on: bool, devices: &[Peer]) {
+        // Выбранное само уступает место: иначе файл ушёл бы и ему.
+        let auto = self.auto.take().filter(|_| on);
+        // Ушедшие из сети забываются: вернувшись, они не должны незаметно стать получателями.
+        self.ids.retain(|old| old != id && Some(old) != auto.as_ref() && devices.iter().any(|d| d.id == *old));
+        if on { self.ids.push(id.into()) }
+    }
+}
+
 impl Screen {
     pub fn new(host: Arc<Host>, urls: Vec<String>, update: Arc<Update>) -> Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -173,6 +203,7 @@ impl Screen {
                 Bitmap::from_rgba(width, height, pixels)
             });
         }
+        self.selected.update(&view.devices);
         for device in &view.devices {
             if self.welcomed.insert(device.id.clone()) { self.welcome = Some((device.name.clone(), Instant::now())) }
         }
@@ -212,21 +243,21 @@ impl Screen {
         ui.column().w_fill().gap(12).children(|ui| {
             ui.heading("Кому");
             if view.devices.is_empty() {
-                ui.text(if self.collapsed { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: нажмите на QR-код справа снизу." } else { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: код и адрес справа." }).w_fill().muted();
-            }
-            ui.flow().w_fill().gap(8).children(|ui| for device in &view.devices {
+                // Высота как у кнопки устройства: когда появится первое, всё ниже останется на месте.
+                ui.row().w_fill().min_h(40).items_center().children(|ui| {
+                    ui.text(if self.collapsed { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: нажмите на QR-код справа снизу." } else { "Пока некому. Откройте LanDrop на телефоне или другом компьютере: код и адрес справа." }).w_fill().muted();
+                });
+            } else { ui.flow().w_fill().gap(8).children(|ui| for device in &view.devices {
                 ui.key(&device.id, |ui| {
-                    let mut on = self.selected.contains(&device.id);
+                    let mut on = self.selected.ids.contains(&device.id);
                     let chosen = on;
                     if ui.toggle(&mut on, &device.name).outline().large().when(chosen, |chip| chip.icon(IconName::Check)).changed() {
-                        // Ушедшие из сети забываются: вернувшись, они не должны незаметно стать получателями.
-                        self.selected.retain(|id| *id != device.id && view.devices.iter().any(|d| d.id == *id));
-                        if on { self.selected.push(device.id.clone()) }
+                        self.selected.set(&device.id, on, &view.devices);
                         self.error.clear();
                     }
                 });
-            });
-            let to: Vec<String> = view.devices.iter().filter(|d| self.selected.contains(&d.id)).map(|d| d.id.clone()).collect();
+            }) };
+            let to: Vec<String> = view.devices.iter().filter(|d| self.selected.ids.contains(&d.id)).map(|d| d.id.clone()).collect();
             let ready = !to.is_empty();
             if !self.staged.is_empty() { self.staged(ui, &to) } else { ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Выбрать файлы").when(ready, |b| b.primary()).large().w_fill().disabled(!ready).clicked() {
@@ -726,4 +757,34 @@ pub fn run(server: Result<Screen, String>, waker: watch::Sender<Option<Waker>>) 
         .icon(logo());
     let options = if server.is_ok() { options.size(820, 660).min_size(700, 620) } else { options.size(330, 200).resizable(false) };
     cpui::run(options, Window { server, waker })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_device_is_selected_and_gives_way() {
+        let peers = |ids: &[&str]| -> Vec<Peer> { ids.iter().map(|id| Peer { id: id.to_string(), name: String::new() }).collect() };
+        let (phone, both) = (peers(&["phone"]), peers(&["phone", "linux"]));
+        let mut selected = Selected::default();
+        selected.update(&[]);
+        assert!(selected.ids.is_empty());
+        selected.update(&phone);
+        selected.update(&both);
+        assert_eq!(selected.ids, ["phone"]);
+        selected.set("linux", true, &both);
+        assert_eq!(selected.ids, ["linux"]);
+        // Выбранные человеком складываются.
+        selected.set("phone", true, &both);
+        assert_eq!(selected.ids, ["linux", "phone"]);
+
+        // Снятый выбор сам не возвращается, пока кто-то в сети.
+        let mut selected = Selected::default();
+        selected.update(&phone);
+        selected.set("phone", false, &phone);
+        selected.update(&phone);
+        selected.update(&both);
+        assert!(selected.ids.is_empty());
+    }
 }
