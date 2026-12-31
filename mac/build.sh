@@ -1,10 +1,10 @@
 #!/bin/sh
-# Собирает target/LanDrop.app для процессора этого Mac, с --universal — для Apple Silicon и Intel сразу.
+# Собирает target/LanDrop.app для процессора этого Mac.
+# С --universal — для Apple Silicon и Intel сразу, из двух готовых половин: cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
 # Нужен Rust: https://rustup.rs
 set -eu
 cd "$(dirname "$0")/.."
 if [ "${1:-}" = --universal ]; then
-  cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
   mkdir -p target/release
   lipo -create target/aarch64-apple-darwin/release/landrop target/x86_64-apple-darwin/release/landrop -output target/release/landrop
 else
