@@ -31,7 +31,8 @@ fn addresses() -> Vec<(String, IpAddr)> {
     // Виртуальные адаптеры и VPN — в конец: по их адресам телефон обычно не достучится.
     const VIRTUAL: [&str; 17] = ["utun", "tun", "tap", "wg", "ppp", "docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "vethernet", "vmware", "virtualbox", "tailscale", "zt"];
     let mut list: Vec<_> = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
-        .filter(|a| a.ip().is_ipv4() && !a.is_loopback()).map(|a| { let ip = a.ip(); (a.name, ip) }).collect();
+        // 240.0.0.0 и выше в сетях не бывает: такие адреса раздают себе программы-прокси.
+        .filter(|a| matches!(a.ip(), IpAddr::V4(ip) if ip.octets()[0] < 240) && !a.is_loopback()).map(|a| { let ip = a.ip(); (a.name, ip) }).collect();
     list.sort_by_key(|(name, ip)| {
         let (name, ip) = (name.to_lowercase(), ip.to_string());
         let far = VIRTUAL.iter().any(|v| name.starts_with(v)) || ip.starts_with("169.254.");

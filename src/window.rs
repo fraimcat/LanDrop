@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use cpui::accesskit::Role;
-use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Sizing, Spring, Theme, Ui, Waker};
+use cpui::{Align, AppControl, Attention, Bitmap, Color, CursorIcon, FileDialog, IconName, Key, Motion, Options, Place, Rect, Response, Shortcut, Side, Sizing, Spring, Theme, Ui, Waker};
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
@@ -16,7 +16,7 @@ use crate::update::{self, State, Update};
 
 const PANEL: f32 = 312.0;
 const MARGIN: f32 = 20.0;
-const QR: f32 = 248.0;
+const QR: f32 = 216.0;
 /// QR-код, в который сворачивается панель подключения, и полоска с PIN-кодом под ним.
 const SMALL_QR: f32 = 76.0;
 const SMALL_PIN: f32 = 26.0;
@@ -26,6 +26,12 @@ const INK: Color = Color::hex(0x1b2705);
 const WHITE: Color = Color::hex(0xffffff);
 const TRACK: Color = Color::hex(0x1d1d22);
 const MAX_URLS: usize = 3;
+/// Прилив в панели подключения: клетка, высота рассыпающегося края и размах плеска.
+const DROP: f32 = 8.0;
+const SHORE: f32 = 64.0;
+const SWELL: f32 = 15.0;
+/// Сколько видно, что устройство подключилось.
+const WELCOME: Duration = Duration::from_millis(2100);
 
 struct Window {
     server: Result<Screen, String>,
@@ -80,6 +86,11 @@ pub struct Screen {
     /// Узор передачи движется. Иначе вместо него ровная заливка.
     animated: bool,
     opened: Instant,
+    /// Прилив уже поднялся: он делает это при открытии окна и каждый раз, когда панель разворачивают.
+    risen: bool,
+    /// Устройства, о подключении которых уже сказано.
+    welcomed: HashSet<String>,
+    welcome: Option<(String, Instant)>,
     /// Где в развёрнутой панели стоит QR-код: отсюда он улетает в угол и сюда возвращается.
     qr_bottom: f32,
     /// Входящие, о которых уже известно.
@@ -98,7 +109,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -161,6 +172,9 @@ impl Screen {
                 let pixels: Vec<u8> = photo.rgba().chunks_exact(4).flat_map(|p| { let v = gray([p[0], p[1], p[2]]); [v, v, v, p[3]] }).collect();
                 Bitmap::from_rgba(width, height, pixels)
             });
+        }
+        for device in &view.devices {
+            if self.welcomed.insert(device.id.clone()) && !self.collapsed { self.welcome = Some((device.name.clone(), Instant::now())) }
         }
         // 0 — панель подключения развёрнута, 1 — свёрнута в маленький QR-код поверх содержимого.
         let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
@@ -380,12 +394,12 @@ impl Screen {
             ui.stack().absolute().bottom(MARGIN).right(MARGIN).w(SMALL_QR).opacity((k - 0.6) * 2.5).children(|ui| pin(ui, &self.host.app.pin, SMALL_PIN, 4.0, 9.0, 15.0, 0.5));
         }
         ui.stack().absolute().bottom(MARGIN + lift).right(MARGIN).w(mix(PANEL, SMALL_QR)).h(mix(height, SMALL_QR)).rounded(mix(24.0, 12.0)).overflow_hidden().bg_surface().children(|ui| {
-            if k < 1.0 { self.details(ui, height, k, lift, link.as_deref()) }
+            if k < 1.0 { self.details(ui, height, k, lift, link.as_deref()) } else { self.risen = false }
             if let Some(link) = link.filter(|_| k > 0.0) {
                 ui.stack().absolute().bottom(mix(self.qr_bottom, 0.0)).right(mix((PANEL - QR) / 2.0, 0.0)).children(|ui| {
                     let code = qr(ui, &link, k, true);
                     if code.hovered() { ui.set_cursor(CursorIcon::Pointer) }
-                    if self.collapsed { ui.tooltip(&code, "Показать большой QR-код и адрес") }
+                    if self.collapsed { ui.tooltip_with(&code, "Показать большой QR-код и адрес").side(Side::Top); }
                     if code.clicked() || ui.key_pressed_on(&code, Key::Enter) || ui.key_pressed_on(&code, Key::Space) { self.collapse(!self.collapsed) }
                 });
             }
@@ -393,26 +407,59 @@ impl Screen {
     }
 
     /// Развёрнутая панель. Стоит на месте, пока рамка вокруг неё сжимается, и быстро гаснет.
+    /// Вверху QR-код для телефона, снизу поднимается прилив из клеток, на нём PIN для остальных.
     fn details(&mut self, ui: &mut Ui<'_>, height: f32, k: f32, lift: f32, link: Option<&str>) {
         let app = self.host.app.clone();
+        let left = self.welcome.as_ref().and_then(|(_, at)| WELCOME.checked_sub(at.elapsed()));
+        if let Some(left) = left { ui.request_repaint_after(left) }
+        // 0 — прилива ещё нет, 1 — на своём месте, 2 — накрыл панель.
+        let goal = if !self.animated { 1.0 } else if !self.risen { 0.0 } else if left.is_some() { 2.0 } else { 1.0 };
+        let tide = ui.animate_with("tide", goal, Motion::new(if self.animated { 0.9 } else { 0.0 }).cubic_bezier(0.2, 0.7, 0.2, 1.0));
+        // Пока панель прозрачна, подниматься рано: этого никто не увидит.
+        if !self.risen && k < 0.4 {
+            self.risen = true;
+            ui.request_repaint();
+        }
+        let rest = height - (height * 0.4).max(275.0);
+        let level = if tide < 1.0 { height + SWELL + (rest - height - SWELL) * tide } else { rest - (rest + SHORE + SWELL) * (tide - 1.0) };
+        // Клетки переключаются скачком, поэтому десяти кадров в секунду плеску хватает.
+        if self.animated && self.focused && k == 0.0 { ui.request_repaint_after(Duration::from_millis(100)) }
+        let time = if self.animated { self.opened.elapsed().as_secs_f32() } else { 0.0 };
         ui.stack().absolute().bottom(-lift).right(0).w(PANEL).h(height).opacity((1.0 - k * 2.5).max(0.0)).children(|ui| {
-            ui.column().fill().p(20).gap(14).items_center().justify_center().children(|ui| {
-                if let Some(link) = link {
-                    ui.text("Отсканируйте телефоном").font_semibold();
-                    // В движении сам QR-код летит поверх панели, а здесь — его пустое место.
-                    let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
-                    if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
-                    ui.column().w_fill().gap(3).items_center().children(|ui| {
-                        ui.text("Или откройте адрес и введите PIN").muted();
-                        for url in app.address().iter().chain(&self.urls).take(MAX_URLS) { ui.text(url).selectable(); }
-                    });
-                } else {
+            ui.column().absolute().top(0).left(0).w(PANEL).h(rest).p(20).gap(14).items_center().justify_center().children(|ui| {
+                let Some(link) = link else {
                     ui.text("Локальная сеть не найдена. Подключитесь к Wi-Fi или кабелю и откройте LanDrop заново.").w_fill().text_align(Align::Center);
-                }
-                pin(ui, &app.pin, 72.0, 6.0, 18.0, 38.0, 7.0);
-                ui.text("Закроете окно — LanDrop остановится").text_sm().muted();
-                if !app.known().is_empty() && ui.button("Знакомые устройства").small().clicked() { ui.open_dialog("known") }
+                    return;
+                };
+                // В движении сам QR-код летит поверх панели, а здесь — его пустое место.
+                let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
+                if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
+                match &self.welcome {
+                    Some((name, _)) if left.is_some() && !self.animated => ui.text(format_args!("Подключено: {name}")).font_semibold().truncate(),
+                    _ => ui.text("Наведите камеру телефона").font_semibold(),
+                };
             });
+            ui.stack().absolute().top(0).left(0).children(|ui| shore(ui, height, level, time));
+            ui.column().absolute().bottom(0).left(0).w(PANEL).p(20).gap(2).items_center().opacity((1.0 - (tide - 1.0).abs() * 2.5).max(0.0)).children(|ui| {
+                let own = app.address();
+                let mut urls = own.iter().chain(&self.urls).take(MAX_URLS);
+                if let Some(url) = urls.next() {
+                    ui.text("или откройте и введите PIN").text_color(INK);
+                    ui.text(url).font_semibold().text_color(INK).selectable();
+                }
+                ui.text(&app.pin).text_size(50).font_bold().tabular_nums(true).letter_spacing(6).text_color(INK).selectable();
+                for url in urls { ui.text(format_args!("или {url}")).text_sm().text_color(INK).selectable(); }
+                if !app.known().is_empty() {
+                    let dark = Theme { accent_foreground: LIME, ..ui.theme().with_accent(INK) };
+                    ui.column().pt(10).children(|ui| if ui.with_theme(dark, |ui| ui.button("Знакомые устройства").small().primary().clicked()) { ui.open_dialog("known") });
+                }
+            });
+            if let Some((name, _)) = self.welcome.as_ref().filter(|_| tide > 1.6) {
+                ui.column().absolute().top(0).left(0).w(PANEL).h(height).p(20).gap(12).items_center().justify_center().opacity((tide - 1.6) * 2.5).children(|ui| {
+                    ui.text(name).text_size(26).font_bold().text_color(INK).truncate();
+                    ui.text("Подключено").text_color(INK);
+                });
+            }
             if link.is_some() {
                 ui.stack().absolute().top(12).right(12).children(|ui| {
                     if ui.button("Свернуть").icon(IconName::Shrink).icon_only().tooltip("Свернуть").small().ghost().clicked() { self.collapse(true) }
@@ -599,6 +646,22 @@ fn texture(ui: &mut Ui<'_>, t: &TransferView, width: impl Into<Sizing>, height: 
                 let color = if is_gray(t) { u32::from(gray([r, g, b])) * 0x010101 } else { color };
                 p.rect(Rect::new(cx * w, cy * h, w, h), Color::hex(color));
             }
+        }
+    });
+}
+
+/// Прилив: от level и ниже всё залито клетками, а край рассыпается и плещется.
+fn shore(ui: &mut Ui<'_>, height: f32, level: f32, time: f32) {
+    // Спокойнее, чем в lime(): поверх лежит мелкий текст.
+    const COLORS: [u32; 3] = [0xc1e964, 0xc9f26b, 0xd0f67a];
+    ui.canvas(PANEL, height).pointer_events_none().paint(|p| for x in 0..(PANEL / DROP).ceil() as usize {
+        let x = x as f32;
+        let top = level + (x * 0.21 + time * 0.9).sin() * 9.0 + (x * 0.47 - time * 0.6).sin() * 6.0;
+        for y in (top / DROP).max(0.0) as usize..(height / DROP).ceil() as usize {
+            let y = y as f32;
+            let depth = ((y * DROP - top) / SHORE).clamp(0.0, 1.0);
+            if depth < 1.0 && noise(x + 5.0, y) >= depth * depth * (3.0 - 2.0 * depth) { continue }
+            p.rect(Rect::new(x * DROP, y * DROP, DROP, DROP), Color::hex(COLORS[(noise(x, y + 9.0) * 3.0) as usize % 3]));
         }
     });
 }
