@@ -73,6 +73,7 @@ pub struct Screen {
     staged: Vec<PathBuf>,
     /// Миниатюры по id передачи и тому, серая ли; None — не прочиталась.
     previews: HashMap<(String, bool), Option<Bitmap>>,
+    logo: Bitmap,
     error: String,
     /// Панель подключения свёрнута в маленький QR-код.
     collapsed: bool,
@@ -97,7 +98,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
+        Screen { host, update, urls, name, text: String::new(), selected: Vec::new(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -184,7 +185,7 @@ impl Screen {
 
     fn send(&mut self, ui: &mut Ui<'_>, view: &View) {
         ui.row().w_fill().gap(10).items_center().children(|ui| {
-            ui.title("LanDrop");
+            ui.image(&self.logo).size(40, 40).ml(-4).alt("LanDrop"); // у значка прозрачные поля, сдвиг ставит его вровень с текстом
             self.update(ui, true);
             ui.spacer();
             ui.text("Вы").muted();
@@ -509,6 +510,8 @@ impl Screen {
     }
 }
 
+fn logo() -> Bitmap { Bitmap::from_png(include_bytes!("../assets/icon-256.png")).expect("иконка вшита в программу") }
+
 /// Адрес, который можно открыть: сообщение целиком — одна ссылка.
 fn link(text: &str) -> Option<&str> {
     let web = text.starts_with("https://") || text.starts_with("http://");
@@ -651,7 +654,7 @@ pub fn run(server: Result<Screen, String>, waker: watch::Sender<Option<Waker>>) 
     };
     let options = Options::new("LanDrop").centered().app_id("landrop")
         .themes(themed(Theme::light(), 0xececef, 0xffffff), themed(Theme::dark(), 0x0b0b0d, 0x1d1d22))
-        .icon(Bitmap::from_png(include_bytes!("../assets/icon-256.png")).expect("иконка вшита в программу"));
+        .icon(logo());
     let options = if server.is_ok() { options.size(820, 660).min_size(700, 620) } else { options.size(330, 200).resizable(false) };
     cpui::run(options, Window { server, waker })
 }
