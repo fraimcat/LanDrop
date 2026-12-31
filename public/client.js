@@ -8,6 +8,8 @@ const queue = new Set(); // принятые файлы, которые ждут
 const rows = new Map(); // id передачи -> элемент списка
 let state = { devices: [], transfers: [] };
 const selected = new Set(); // id устройств
+let auto; // id устройства, выбранного само, а не человеком
+let present = []; // id устройств, которые были в сети в прошлый раз
 let uploading = 0;
 const starting = new Map(); // id передачи -> когда начали загрузку
 const frames = new Map(); // id передачи -> фрейм её загрузки
@@ -556,7 +558,18 @@ function renderTransfer(t) {
   setTexture(canvas, row.texture, filled, place === row.parentNode);
 }
 
+// Первое появившееся устройство выбирается само, как в окне приложения. После перезапуска LanDrop — тоже: устройства там новые.
+function selectFirst() {
+  const ids = state.devices.map((d) => d.id);
+  if (ids.length && !ids.some((id) => present.includes(id) || selected.has(id))) {
+    selected.clear();
+    selected.add(auto = ids[0]);
+  }
+  present = ids;
+}
+
 function renderDevices() {
+  selectFirst();
   const old = new Map([...$('devices').children].map((el) => [el.dataset.id, el]));
   for (const { id, name } of state.devices) {
     let el = old.get(id);
@@ -565,16 +578,20 @@ function renderDevices() {
       el = $('device-template').content.firstElementChild.cloneNode(true);
       el.dataset.id = id;
       const box = el.querySelector('input');
-      box.checked = selected.has(id);
       box.addEventListener('change', () => {
         // Ушедшие из сети забываются: вернувшись, они не должны незаметно стать получателями.
         for (const old of selected) if (!state.devices.some((d) => d.id === old)) selected.delete(old);
-        if (box.checked) selected.add(id); else selected.delete(id);
+        if (box.checked) {
+          selected.delete(auto); // выбранное само уступает место: иначе файл ушёл бы и ему
+          selected.add(id);
+        } else selected.delete(id);
+        auto = undefined;
         showError();
         render();
       });
       $('devices').append(el);
     }
+    el.querySelector('input').checked = selected.has(id);
     setText(el.querySelector('span'), name);
   }
   for (const el of old.values()) el.remove();
