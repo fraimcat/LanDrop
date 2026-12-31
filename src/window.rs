@@ -435,7 +435,7 @@ impl Screen {
                 let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
                 if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
                 match &self.welcome {
-                    Some((name, _)) if left.is_some() && !self.animated => ui.text(format_args!("Подключено: {name}")).font_semibold().truncate(),
+                    Some((name, _)) if left.is_some() && !self.animated => ui.text(format_args!("Подключён: {name}")).font_semibold().truncate(),
                     _ => ui.text("Наведите камеру телефона").font_semibold(),
                 };
             });
@@ -457,7 +457,7 @@ impl Screen {
             if let Some((name, _)) = self.welcome.as_ref().filter(|_| tide > 1.6) {
                 ui.column().absolute().top(0).left(0).w(PANEL).h(height).p(20).gap(12).items_center().justify_center().opacity((tide - 1.6) * 2.5).children(|ui| {
                     ui.text(name).text_size(26).font_bold().text_color(INK).truncate();
-                    ui.text("Подключено").text_color(INK);
+                    ui.text("Подключён").text_color(INK);
                 });
             }
             if link.is_some() {
