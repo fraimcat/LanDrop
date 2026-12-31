@@ -27,16 +27,26 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
     let me = service.get_fullname().to_owned();
     let (send, events) = mpsc::channel();
     let also = send.clone();
+    let listen = move |found: mdns_sd::Receiver<ServiceEvent>| {
+        let send = also.clone();
+        thread::spawn(move || for event in found { if send.send(Event::Found(event)).is_err() { return } });
+    };
     thread::spawn(move || for event in own { if send.send(Event::Own(event)).is_err() { return } });
-    thread::spawn(move || for event in found { if also.send(Event::Found(event)).is_err() { return } });
+    listen(found);
     thread::spawn(move || {
         let mut other: Option<(String, String)> = None; // запись другого LanDrop и его адрес
         let mut ours = false;
-        let mut pause = Duration::from_millis(1200); // столько ищем другой, прежде чем занять имя: потерянный запрос повторяется через секунду
+        // Полсекунды ищем другой, прежде чем занять имя. Запрос может потеряться, а сама библиотека повторит его только через секунду.
+        let mut pause = Duration::from_millis(170);
+        let mut repeats = 2;
         loop {
             let event = if ours || other.is_some() { events.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { events.recv_timeout(pause) };
             match event {
                 Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) if repeats > 0 => {
+                    repeats -= 1;
+                    if let Ok(found) = daemon.browse(SERVICE) { listen(found) }
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     ours = daemon.register(service.clone()).is_ok();
                     changed(None, None); // других нет, а своё имя появится чуть позже
@@ -47,6 +57,7 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
                     let new = Some((s.fullname.clone(), format!("http://{ip}:{}", s.port)));
                     if other == new { continue }
                     other = new;
+                    repeats = 0; // нашли; когда он закроется, переспрашивать незачем
                     if !ours { changed(None, other.clone().map(|o| o.1)) }
                 }
                 Ok(Event::Found(ServiceEvent::ServiceRemoved(_, gone))) if other.as_ref().is_some_and(|o| o.0.eq_ignore_ascii_case(&gone)) => {
