@@ -1,11 +1,16 @@
 //! Постоянный адрес: LanDrop отвечает устройствам в сети, кто здесь landrop.local (mDNS).
 //! Имя одно на сеть: если его держит LanDrop на другом компьютере, этот ждёт, пока оно освободится.
 
+use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Weak};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use if_addrs::IfAddr;
 use mdns_sd::{DaemonEvent, IfKind, RRType, ServiceDaemon, ServiceEvent, ServiceInfo};
+use socket2::{Domain, Socket, Type};
 
 const SERVICE: &str = "_landrop._tcp.local.";
 const HOST: &str = "landrop.local.";
@@ -33,6 +38,9 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
     };
     thread::spawn(move || for event in own { if send.send(Event::Own(event)).is_err() { return } });
     listen(found);
+    let answering = Arc::new(AtomicBool::new(false));
+    let held = Arc::downgrade(&answering);
+    thread::spawn(move || if let Err(e) = answer_directly(&held) { eprintln!("Имя landrop.local отвечает только всей сети сразу: {e}") });
     thread::spawn(move || {
         let mut other: Option<(String, String)> = None; // запись другого LanDrop и его адрес
         let mut ours = false;
@@ -40,6 +48,7 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
         let mut pause = Duration::from_millis(170);
         let mut repeats = 2;
         loop {
+            answering.store(ours, Ordering::Relaxed);
             let event = if ours || other.is_some() { events.recv().map_err(|_| RecvTimeoutError::Disconnected) } else { events.recv_timeout(pause) };
             match event {
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -80,9 +89,108 @@ pub fn announce(port: u16, changed: impl Fn(Option<String>, Option<String>) + Se
     Ok(name)
 }
 
+/// Отвечает лично тому, кто об этом просит, как iPhone. Библиотека отвечает только всей сети сразу, а такие ответы Wi-Fi теряет,
+/// и телефон находил LanDrop не с первого раза. Работает, пока жив тот, кто держит ours.
+fn answer_directly(ours: &Weak<AtomicBool>) -> std::io::Result<()> {
+    const GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, None)?;
+    socket.set_reuse_address(true)?;
+    #[cfg(unix)]
+    socket.set_reuse_port(true)?;
+    socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, 5353)).into())?;
+    let socket = UdpSocket::from(socket);
+    socket.set_ttl(255)?; // с другим ответ не примут
+    socket.set_read_timeout(Some(Duration::from_secs(1)))?;
+    let (mut packet, mut networks, mut checked) = ([0; 9000], Vec::new(), None::<Instant>);
+    while let Some(ours) = ours.upgrade() {
+        // Wi-Fi могли сменить; повторный вход в ту же группу просто вернёт ошибку.
+        if checked.is_none_or(|at| at.elapsed() > Duration::from_secs(5)) {
+            checked = Some(Instant::now());
+            networks = if_addrs::get_if_addrs().unwrap_or_default().into_iter()
+                .filter_map(|i| match i.addr { IfAddr::V4(a) if !a.is_loopback() => Some((a.ip, a.netmask)), _ => None }).collect();
+            for (ip, _) in &networks { let _ = socket.join_multicast_v4(&GROUP, ip); }
+        }
+        let Ok((len, SocketAddr::V4(from))) = socket.recv_from(&mut packet) else {
+            thread::sleep(Duration::from_millis(10)); // ошибка сети может повторяться без ожидания
+            continue;
+        };
+        if !ours.load(Ordering::Relaxed) || from.port() != 5353 || !asks_directly(&packet[..len]) { continue }
+        // Адрес той сети, из которой спросили.
+        let near = networks.iter().find(|(ip, mask)| ip != from.ip() && ip.to_bits() & mask.to_bits() == from.ip().to_bits() & mask.to_bits());
+        if let Some((ip, _)) = near { let _ = socket.send_to(&answer(*ip), from); }
+    }
+    Ok(())
+}
+
+/// Просят ли в вопросе о нашем имени ответить лично (RFC 6762, раздел 5.4).
+fn asks_directly(packet: &[u8]) -> bool {
+    let short = |at: usize| Some(u16::from_be_bytes([*packet.get(at)?, *packet.get(at + 1)?]));
+    // Имя и место после него. Повтор имени записывают ссылкой на первое.
+    let name = |start: usize| {
+        let (mut at, mut end, mut text) = (start, None, String::new());
+        for _ in 0..64 {
+            match *packet.get(at)? as usize {
+                0 => return Some((text, end.unwrap_or(at + 1))),
+                len @ 1..64 => {
+                    text.push_str(&String::from_utf8_lossy(packet.get(at + 1..at + 1 + len)?));
+                    text.push('.');
+                    at += 1 + len;
+                }
+                192.. => { end = end.or(Some(at + 2)); at = (short(at)? & 0x3fff) as usize; }
+                _ => return None,
+            }
+        }
+        None
+    };
+    let find = || {
+        if short(2)? & 0x8000 != 0 { return None } // это ответ, а не вопрос
+        let mut at = 12;
+        for _ in 0..short(4)? {
+            let (text, end) = name(at)?;
+            if text.eq_ignore_ascii_case(HOST) && short(end + 2)? & 0x8000 != 0 { return Some(()) }
+            at = end + 4;
+        }
+        None
+    };
+    find().is_some()
+}
+
+/// Наш адрес и запись NSEC: других адресов, вроде IPv6, у имени нет, ждать их незачем.
+fn answer(ip: Ipv4Addr) -> Vec<u8> {
+    let mut name: Vec<u8> = HOST.trim_end_matches('.').split('.').flat_map(|part| [&[part.len() as u8], part.as_bytes()].concat()).collect();
+    name.push(0);
+    let record = |kind: u8, data: &[u8]| [&name[..], &[0, kind, 0x80, 1, 0, 0, 0, 10, 0, data.len() as u8], data].concat();
+    [vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 1], record(1, &ip.octets()), record(47, &[&name[..], &[0, 1, 0x40]].concat())].concat()
+}
+
 impl Drop for Name {
     /// Прощается с сетью: иначе устройства ещё искали бы LanDrop на прежнем месте.
     fn drop(&mut self) {
         if let Ok(done) = self.0.shutdown() { let _ = done.recv_timeout(Duration::from_secs(1)); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_question_about_our_name_gets_a_direct_answer() {
+        // Как спрашивает iPhone: HTTPS, AAAA и A, имя целиком только в первом вопросе.
+        let ask = |name: &str, unicast: u8, flags: u8| {
+            let mut p = vec![0, 0, flags, 0, 0, 3, 0, 0, 0, 0, 0, 0];
+            for part in name.trim_end_matches('.').split('.') { p.push(part.len() as u8); p.extend(part.as_bytes()) }
+            p.extend([0, 0, 65, 0, 1, 192, 12, 0, 28, 0, 1, 192, 12, 0, 1, unicast, 1]);
+            p
+        };
+        assert!(asks_directly(&ask(HOST, 0x80, 0)));
+        assert!(asks_directly(&ask(&HOST.to_uppercase(), 0x80, 0)));
+        assert!(!asks_directly(&ask(HOST, 0, 0)), "ответ всей сети");
+        assert!(!asks_directly(&ask(HOST, 0x80, 0x84)), "чужой ответ");
+        assert!(!asks_directly(&ask("other.local.", 0x80, 0)));
+        // Обрезанный или зацикленный пакет не должен ронять поток.
+        let whole = ask(HOST, 0x80, 0);
+        for len in 0..whole.len() { assert!(!asks_directly(&whole[..len])) }
+        assert!(!asks_directly(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 192, 12, 0, 1, 0x80, 1]));
     }
 }
