@@ -1,4 +1,4 @@
-# Запускается только тегом вида v1.0.0: тесты и сборка на трёх системах, затем страница в Releases.
+# Запускается только тегом вида v1.0.0: тесты и сборка на трёх системах одновременно, затем страница в Releases.
 name: Сборка
 on:
   push:
@@ -8,6 +8,21 @@ permissions:
   contents: read
 
 jobs:
+  # Отдельно от сборки, чтобы идти одновременно с ней. Релиз ждёт и то и другое.
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26-intel, windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Библиотеки для окна на Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev
+      - run: cargo test --locked
+
   build:
     strategy:
       fail-fast: false
@@ -32,7 +47,6 @@ jobs:
       - name: Библиотеки для окна на Linux
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libfontconfig1-dev libx11-dev libx11-xcb-dev libxkbcommon-dev
-      - run: cargo test --locked
 
       - name: Приложение для Mac
         if: runner.os == 'macOS'
@@ -61,7 +75,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
