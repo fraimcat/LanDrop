@@ -140,7 +140,7 @@ pub struct Screen {
     qr_bottom: f32,
     /// Входящие, о которых уже известно.
     seen: HashSet<String>,
-    /// Загруженные файлы, о которых уже известно.
+    /// Закончившиеся входящие, о которых уже известно.
     told: HashSet<String>,
     /// Окно на переднем плане.
     focused: bool,
@@ -202,7 +202,7 @@ impl Screen {
         Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), told: HashSet::new(), focused: true, unnoticed: false, pasted: None, temp: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
     }
 
-    /// Сообщает о новых входящих и о загруженных файлах. Работает и тогда, когда окно свёрнуто и не рисуется.
+    /// Сообщает о новых входящих и о том, чем закончились принятые. Работает и тогда, когда окно свёрнуто и не рисуется.
     fn notify(&mut self) {
         let transfers = self.host.app.view(self.host.device).transfers;
         let new: Vec<_> = transfers.iter().filter(|t| t.incoming && !self.seen.contains(&t.id)).collect();
@@ -216,11 +216,16 @@ impl Screen {
             self.unnoticed = true;
         }
         let files = || transfers.iter().filter(|t| t.incoming && t.text.is_none());
-        let done = files().filter(|t| t.status == Status::Done).map(|t| t.id.clone()).collect();
-        let ready = news(&mut self.told, done, self.focused);
-        for t in files().filter(|t| ready.contains(&t.id)) {
-            let title = if self.host.copied(&t.id) == Some(true) { "Скопировано, можно вставить" } else { "Загружено" };
-            notify::show(&t.id, title, &format!("{} · от: {}", t.name, t.peer));
+        let ended = files().filter(|t| matches!(t.status, Status::Done | Status::Canceled | Status::Failed)).map(|t| t.id.clone()).collect();
+        let ended = news(&mut self.told, ended, self.focused);
+        for t in files().filter(|t| ended.contains(&t.id)) {
+            let title = match t.status {
+                Status::Done if self.host.copied(&t.id) == Some(true) => "Скопировано, можно вставить",
+                Status::Done => "Загружено",
+                _ => "Не загружено",
+            };
+            let reason = t.reason.map(|reason| format!("\n{reason}")).unwrap_or_default();
+            notify::show(&t.id, title, &format!("{} · от: {}{reason}", t.name, t.peer));
             self.unnoticed = true;
         }
         self.seen = transfers.into_iter().filter(|t| t.incoming).map(|t| t.id).collect();
@@ -228,6 +233,7 @@ impl Screen {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.focused = ui.window_focused();
+        if let Some(problem) = self.host.problem.lock().unwrap().take() { self.error = problem }
         #[cfg(target_os = "macos")]
         if self.behind != Some(ui.theme().is_dark()) {
             self.behind = Some(ui.theme().is_dark());
@@ -528,14 +534,15 @@ impl Screen {
         ui.row().w_fill().gap(14).items_center().children(|ui| {
             self.icon(ui, t, 48.0);
             about(ui, t, match self.host.copied(&t.id) {
-                Some(true) => "Скопировано, можно вставить",
-                Some(false) => "Получено, но не скопировано",
+                Some(true) => "Скопировано",
+                Some(false) => "Не скопировано",
                 None => "Получено, лежит в «Загрузках»",
             });
             let Some(exists) = self.host.has_file(&t.id).filter(|_| opens || repeats) else { return };
             let online = opens || view.devices.iter().any(|d| d.id == t.peer_id);
             let label = if !exists { "Файла уже нет" } else if opens { "Открыть" } else { "Отправить ещё раз" };
             ui.row().gap(8).children(|ui| {
+                if exists && self.host.copied(&t.id).is_some() && ui.button("Сохранить").small().disabled(self.host.is_queued(&t.id)).clicked() { self.host.keep(t.id.clone(), &t.name) }
                 if opens && exists && ui.button("Скопировать").small().clicked() { self.error = self.host.copy(&t.id).err().unwrap_or_default() }
                 if ui.button(label).small().disabled(!exists || !online).clicked() {
                     let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
@@ -763,10 +770,10 @@ impl Screen {
 
 fn logo() -> Bitmap { Bitmap::from_png(include_bytes!("../assets/icon-256.png")).expect("иконка вшита в программу") }
 
-/// О каких загруженных файлах сообщить. Когда окно на виду, человек видит их и так.
-fn news(told: &mut HashSet<String>, done: HashSet<String>, focused: bool) -> HashSet<String> {
-    let new = if focused { HashSet::new() } else { done.difference(told).cloned().collect() };
-    *told = done;
+/// О каких закончившихся файлах сообщить. Когда окно на виду, человек видит их и так.
+fn news(told: &mut HashSet<String>, ended: HashSet<String>, focused: bool) -> HashSet<String> {
+    let new = if focused { HashSet::new() } else { ended.difference(told).cloned().collect() };
+    *told = ended;
     new
 }
 
@@ -995,7 +1002,7 @@ mod tests {
     }
 
     #[test]
-    fn loaded_files_are_announced_once() {
+    fn ended_files_are_announced_once() {
         let ids = |ids: &[&str]| -> HashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
         let mut told = HashSet::new();
         assert_eq!(news(&mut told, ids(&["a"]), false), ids(&["a"]));

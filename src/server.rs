@@ -470,6 +470,9 @@ impl App {
 
     pub fn changes(&self) -> watch::Receiver<u64> { self.version.subscribe() }
 
+    /// Просит всех перечитать состояние, хотя на сервере ничего не изменилось.
+    pub fn refresh(&self) { self.push(&mut self.lock()) }
+
     /// Устройство самого приложения: оно в сети, пока приложение открыто.
     pub fn add_host(&self, name: &str) -> usize {
         let mut state = self.lock();

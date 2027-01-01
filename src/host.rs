@@ -26,12 +26,14 @@ pub struct Host {
     pub folder: PathBuf,
     /// id передачи -> файл, пока получатель не принял.
     files: Mutex<HashMap<String, Files>>,
-    /// Принятые, до которых не дошла очередь.
+    /// Принятые, до которых не дошла очередь, и скопированные, которые сейчас сохраняются в «Загрузки».
     queue: Mutex<HashSet<String>>,
     /// id передачи -> отправленный или полученный файл либо папка; None — на диске его уже нет.
     paths: Mutex<HashMap<String, Option<PathBuf>>>,
     /// id передачи, принятой сразу в буфер обмена -> получилось ли скопировать.
     copies: Mutex<HashMap<String, bool>>,
+    /// Ошибка, которую ещё не показало окно.
+    pub problem: Mutex<Option<String>>,
     /// Живёт вместе с программой: на Linux скопированное пропадает, как только его закрыть.
     clipboard: Mutex<Option<arboard::Clipboard>>,
     turns: Semaphore,
@@ -111,6 +113,14 @@ fn place(part: &Path, folder: &Path, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Даёт готовому файлу или папке свободное имя.
+fn settle(part: &Path, folder: &Path, name: &str) -> Result<PathBuf> {
+    if part.is_dir() { return place(part, folder, name) }
+    let path = reserve(folder, name)?;
+    fs::rename(part, &path).inspect_err(|_| { let _ = fs::remove_file(&path); })?;
+    Ok(path)
+}
+
 /// Все файлы папки: путь внутри неё, размер и где лежит. Ссылки пропускаются: они могут вести по кругу.
 fn walk(folder: &Path) -> Result<Vec<(String, u64, PathBuf)>> {
     let (mut found, mut rest) = (Vec::new(), vec![(String::new(), folder.to_owned())]);
@@ -138,7 +148,7 @@ impl Host {
         let device = app.add_host(&saved_name());
         // Тесты не трогают настоящий буфер обмена.
         let clipboard = Mutex::new(if cfg!(test) { None } else { arboard::Clipboard::new().ok() });
-        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), paths: Mutex::default(), copies: Mutex::default(), clipboard, turns: Semaphore::new(AT_ONCE), runtime })
+        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), paths: Mutex::default(), copies: Mutex::default(), problem: Mutex::default(), clipboard, turns: Semaphore::new(AT_ONCE), runtime })
     }
 
     /// Начинает отправку, когда получатель принял файл, и сообщает окну о каждом изменении.
@@ -246,6 +256,37 @@ impl Host {
     /// Получилось ли скопировать: None — передачу приняли как обычно, в «Загрузки».
     pub fn copied(&self, id: &str) -> Option<bool> { self.copies.lock().unwrap().get(id).copied() }
 
+    /// Сохраняет скопированное в «Загрузки». Временный файл остаётся: на него ссылается буфер обмена.
+    pub fn keep(self: &Arc<Host>, id: String, name: &str) {
+        let Some(path) = self.file(&id) else { return };
+        if !self.queue.lock().unwrap().insert(id.clone()) { return }
+        let (host, name) = (self.clone(), safe_name(name));
+        self.runtime.spawn_blocking(move || {
+            match host.duplicate(&id, &path, &name) {
+                Ok(kept) => {
+                    host.paths.lock().unwrap().insert(id.clone(), Some(kept));
+                    host.copies.lock().unwrap().remove(&id);
+                }
+                Err(_) => *host.problem.lock().unwrap() = Some("Не удалось сохранить файл в «Загрузки»".into()),
+            }
+            host.queue.lock().unwrap().remove(&id);
+            host.app.refresh();
+        });
+    }
+
+    fn duplicate(&self, id: &str, path: &Path, name: &str) -> Result<PathBuf> {
+        fs::create_dir_all(&self.folder)?;
+        let part = Part(self.folder.join(format!(".landrop-{id}")));
+        if path.is_dir() {
+            for (inner, _, from) in walk(path)? {
+                let to = part.0.join(inner);
+                to.parent().map_or(Ok(()), fs::create_dir_all)?;
+                fs::copy(from, to)?;
+            }
+        } else { fs::copy(path, &part.0)?; }
+        settle(&part.0, &self.folder, name)
+    }
+
     /// Отправляет тот же файл тому же устройству новой передачей, а прежнюю убирает из списка.
     pub fn resend(&self, id: &str, to: &str) -> std::result::Result<(), String> {
         let Some(path) = self.file(id) else { return Ok(()) };
@@ -306,8 +347,7 @@ impl Host {
         let name = safe_name(&download.name);
         if download.files.is_empty() {
             write(download, &part.0, download.size).await?;
-            let path = reserve(folder, &name)?;
-            fs::rename(&part.0, &path).inspect_err(|_| { let _ = fs::remove_file(&path); })?;
+            let path = settle(&part.0, folder, &name)?;
             self.paths.lock().unwrap().insert(id.into(), Some(path));
             return Ok(());
         }
@@ -317,7 +357,7 @@ impl Host {
             fs::create_dir_all(&inner)?;
             write(download, &reserve(&inner, &safe_name(name))?, size).await?;
         }
-        let path = place(&part.0, folder, &name)?;
+        let path = settle(&part.0, folder, &name)?;
         self.paths.lock().unwrap().insert(id.into(), Some(path));
         Ok(())
     }
@@ -475,7 +515,16 @@ mod tests {
         let mut ready = batch.ready.lock().unwrap().clone();
         ready.sort();
         assert_eq!(ready, ["Отпуск", "фото (1).bin", "фото.bin"].map(|name| batch.folder.join(name)));
-        assert_eq!((fs::read(&ready[2]).unwrap(), files(&b)), (vec![1; 1000], before));
+        assert_eq!((fs::read(&ready[2]).unwrap(), files(&b)), (vec![1; 1000], before.clone()));
+
+        // «Сохранить»: в «Загрузках» появляются копии под исходным именем, а временные остаются для буфера обмена.
+        for id in &offered { b.keep(id.clone(), &app.view(b.device).transfers.iter().find(|t| t.id == *id).unwrap().name) }
+        for _ in 0..500 { if offered.iter().all(|id| b.copied(id).is_none()) { break } tokio::time::sleep(Duration::from_millis(10)).await }
+        assert_eq!((files(&b).len(), b.problem.lock().unwrap().take()), (before.len() + 3, None));
+        assert!(files(&b).iter().all(|name| !name.starts_with('.')) && ready.iter().all(|path| path.exists()));
+        for id in &offered { assert!(b.file(id).unwrap().starts_with(&b.folder)) }
+        let kept = b.file(&offered[2]).unwrap();
+        assert_eq!(fs::read(kept.join("день 1/море/b.bin")).unwrap(), fs::read(trip.join("день 1/море/b.bin")).unwrap());
 
         // Одна отправка двоим: каждому своя передача, оба файла целы.
         let c = Host::new(app.clone(), root.join("c"), Handle::current());
