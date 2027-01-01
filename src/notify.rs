@@ -1,13 +1,13 @@
-//! Системное уведомление о входящих, пока окно LanDrop не на виду.
+//! Системные уведомления о входящих и загруженных файлах, пока окно LanDrop не на виду.
 
 #[cfg(target_os = "macos")]
-pub fn show(title: &str, body: &str) {
+pub fn show(id: &str, title: &str, body: &str) {
     use objc2_foundation::{NSBundle, NSString};
     use objc2_user_notifications::{UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound, UNUserNotificationCenter};
 
     // Уведомления бывают только у приложений: запущенную из консоли программу система здесь завершила бы.
     if NSBundle::mainBundle().bundleIdentifier().is_none() { return }
-    let [title, body] = [title, body].map(NSString::from_str);
+    let [id, title, body] = [id, title, body].map(NSString::from_str);
     // Разрешение система спрашивает один раз, при первом входящем.
     let allowed = block2::RcBlock::new(move |allowed: objc2::runtime::Bool, _| {
         if !allowed.as_bool() { return }
@@ -16,7 +16,7 @@ pub fn show(title: &str, body: &str) {
         content.setBody(&body);
         content.setSound(Some(&UNNotificationSound::defaultSound()));
         // Одинаковый номер: новое уведомление заменяет прежнее, а не копится.
-        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&NSString::from_str("incoming"), &content, None);
+        let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
     });
     UNUserNotificationCenter::currentNotificationCenter()
@@ -24,7 +24,7 @@ pub fn show(title: &str, body: &str) {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn show(title: &str, body: &str) {
+pub fn show(_id: &str, title: &str, body: &str) {
     let mut notification = notify_rust::Notification::new();
     // В Linux текст уведомления может быть разметкой, а имя файла приходит от другого устройства.
     #[cfg(target_os = "linux")]

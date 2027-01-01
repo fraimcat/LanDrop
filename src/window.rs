@@ -140,6 +140,8 @@ pub struct Screen {
     qr_bottom: f32,
     /// Входящие, о которых уже известно.
     seen: HashSet<String>,
+    /// Загруженные файлы, о которых уже известно.
+    told: HashSet<String>,
     /// Окно на переднем плане.
     focused: bool,
     unnoticed: bool,
@@ -197,10 +199,10 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, temp: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
+        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), told: HashSet::new(), focused: true, unnoticed: false, pasted: None, temp: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
     }
 
-    /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
+    /// Сообщает о новых входящих и о загруженных файлах. Работает и тогда, когда окно свёрнуто и не рисуется.
     fn notify(&mut self) {
         let transfers = self.host.app.view(self.host.device).transfers;
         let new: Vec<_> = transfers.iter().filter(|t| t.incoming && !self.seen.contains(&t.id)).collect();
@@ -210,7 +212,20 @@ impl Screen {
                 Some(text) => text.chars().take(200).collect(),
                 None => format!("{} · {}", t.name, size(t)),
             };
-            notify::show(&t.peer, &body);
+            notify::show("incoming", &t.peer, &body);
+            self.unnoticed = true;
+        }
+        let files = || transfers.iter().filter(|t| t.incoming && t.text.is_none());
+        let loading = files().any(|t| matches!(t.status, Status::Waiting | Status::Active) || self.host.is_queued(&t.id));
+        let done = files().filter(|t| t.status == Status::Done).map(|t| t.id.clone()).collect();
+        let ready = news(&mut self.told, done, loading, self.focused);
+        if let Some(t) = files().find(|t| ready.contains(&t.id)) {
+            let (title, body) = match self.host.copied(&t.id) {
+                _ if ready.len() > 1 => ("Загружено", format!("Файлов: {}", ready.len())),
+                Some(true) => ("Скопировано, можно вставить", t.name.clone()),
+                _ => ("Загружено", t.name.clone()),
+            };
+            notify::show("ready", title, &body);
             self.unnoticed = true;
         }
         self.seen = transfers.into_iter().filter(|t| t.incoming).map(|t| t.id).collect();
@@ -749,6 +764,15 @@ impl Screen {
 
 fn logo() -> Bitmap { Bitmap::from_png(include_bytes!("../assets/icon-256.png")).expect("иконка вшита в программу") }
 
+/// О каких загруженных файлах пора сообщить. Пока идут остальные, ждём: одно уведомление на все.
+/// Когда окно на виду, человек видит их и так.
+fn news(told: &mut HashSet<String>, done: HashSet<String>, loading: bool, focused: bool) -> HashSet<String> {
+    if loading && !focused { return HashSet::new() }
+    let new = if focused { HashSet::new() } else { done.difference(told).cloned().collect() };
+    *told = done;
+    new
+}
+
 /// Адрес, который можно открыть: сообщение целиком — одна ссылка.
 fn link(text: &str) -> Option<&str> {
     let web = text.starts_with("https://") || text.starts_with("http://");
@@ -971,6 +995,18 @@ mod tests {
         let pixels = &target.snapshot().pixels;
         let drawn = pixels.iter().any(|p| *p != pixels[pixels.len() - 1]);
         assert_eq!(drawn, !MAC);
+    }
+
+    #[test]
+    fn loaded_files_are_announced_once_and_together() {
+        let ids = |ids: &[&str]| -> HashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let mut told = HashSet::new();
+        assert_eq!(news(&mut told, ids(&["a"]), true, false), ids(&[]));
+        assert_eq!(news(&mut told, ids(&["a", "b"]), false, false), ids(&["a", "b"]));
+        assert_eq!(news(&mut told, ids(&["a", "b"]), false, false), ids(&[]));
+        // Загрузилось на глазах: когда окно уберут, сообщать уже не о чем.
+        assert_eq!(news(&mut told, ids(&["a", "b", "c"]), true, true), ids(&[]));
+        assert_eq!(news(&mut told, ids(&["a", "b", "c", "d"]), false, false), ids(&["d"]));
     }
 
     #[test]
