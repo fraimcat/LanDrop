@@ -38,6 +38,8 @@ pub const MAX_FILES: usize = 20_000;
 const MAX_PATH: usize = 4096;
 /// Текст рассылается вкладкам целиком при каждом изменении.
 pub const MAX_TEXT: usize = 10_000;
+/// Столько ждём iPhone, пока он показывает принятый файл: страница под ним спит.
+const VIEWING: Duration = Duration::from_secs(600);
 /// Столько устройство помнят после последнего посещения.
 const REMEMBER: u64 = 30 * 24 * 3600;
 pub const HOST_TAB: &str = "window";
@@ -289,7 +291,12 @@ impl Drop for TabGuard {
         tabs.remove(&self.tab);
         self.app.push(&mut state);
         let (app, device, tab) = (self.app.clone(), self.device, std::mem::take(&mut self.tab));
-        tokio::spawn(async move { sleep(app.options.grace).await; app.tab_closed(device, &tab) });
+        tokio::spawn(async move {
+            sleep(app.options.grace).await;
+            app.tab_closed(device, &tab, false);
+            sleep(VIEWING).await;
+            app.tab_closed(device, &tab, true);
+        });
     }
 }
 
@@ -519,12 +526,14 @@ impl App {
         if state.transfers.len() != before { self.push(&mut state) }
     }
 
-    fn tab_closed(&self, device: usize, tab: &str) {
+    /// gone — ждать устройство больше нет смысла, даже если оно показывает принятый файл.
+    fn tab_closed(&self, device: usize, tab: &str, gone: bool) {
         let state = self.lock();
         let d = &state.devices[device];
+        let viewing = !gone && state.transfers.iter().any(|t| t.to == device && t.key.is_some());
         let lost: Vec<_> = state.transfers.iter().filter_map(|t| {
             let sender = t.from == device && t.tab == tab && !d.tabs.contains_key(tab) && matches!(t.status, Status::Offered | Status::Waiting);
-            let receiver = t.to == device && d.tabs.is_empty() && t.status == Status::Offered;
+            let receiver = t.to == device && d.tabs.is_empty() && t.status == Status::Offered && !viewing;
             (sender || receiver).then(|| (t.id.clone(), if sender { "Отправитель отключился" } else { "Получатель отключился" }))
         }).collect();
         drop(state);

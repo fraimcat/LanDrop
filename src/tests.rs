@@ -549,8 +549,9 @@ async fn preview_is_seen_by_the_two_sides_only() {
 /// Страница с экрана «Домой» на iPhone: окно открывается по другому адресу, где устройство не вошло.
 #[tokio::test(flavor = "multi_thread")]
 async fn download_window_works_without_login_but_only_with_its_key() {
-    let (server, sender, receiver) = pair(|_| {}).await;
+    let (server, sender, mut receiver) = pair(|o| o.grace = Duration::from_millis(100)).await;
     let id = sender.offer(&receiver, "a.txt", 2).await;
+    let next = sender.offer(&receiver, "b.txt", 2).await;
     receiver.status(&id, "offered").await;
     let window = format!("/api/transfers/{id}/window");
     assert_eq!(server.call("GET", &window, &[], "").await.status, 401);
@@ -569,6 +570,12 @@ async fn download_window_works_without_login_but_only_with_its_key() {
     assert_eq!(finish(&mut download).await.body, "ok");
     receiver.status(&id, "done").await;
     assert_eq!(server.call("GET", &path, &[], "").await.status, 409);
+
+    // Пока iPhone показывает файл, страница под ним спит. Остальные файлы должны её дождаться.
+    receiver.close_tab();
+    sleep(Duration::from_millis(500)).await;
+    receiver.open_tab().await;
+    receiver.status(&next, "offered").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

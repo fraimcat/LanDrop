@@ -24,6 +24,9 @@ const PIN_GAP: f32 = 6.0;
 /// Кнопка темы и время, за которое новая тема расходится от неё кругом.
 const THEME: f32 = 40.0;
 const TURN: f32 = 0.55;
+const MAC: bool = cfg!(target_os = "macos");
+/// Полоска с кнопками окна там, где её высоту не задаёт система.
+const BAR: f32 = 32.0;
 const LIME: Color = Color::hex(0xc9f26b);
 const INK: Color = Color::hex(0x1b2705);
 const WHITE: Color = Color::hex(0xffffff);
@@ -85,6 +88,7 @@ impl Window {
             let mut target = Offscreen::new(width, height, ui.scale_factor()).ok()?;
             let mut context = Context::new(theme(dark));
             context.set_text_scale(TextScale::Fixed(ui.theme().text_scale));
+            context.set_title_bar_insets(ui.title_bar_insets());
             if let Ok(screen) = &mut self.server { screen.drawing = true }
             // Первый кадр узнаёт размеры, второй прокручивает список туда же, где он в окне.
             for _ in 0..3 { context.frame(&mut target, self); }
@@ -95,7 +99,7 @@ impl Window {
         }).flatten();
         let Ok(screen) = &mut self.server else { return };
         if let Some(picture) = picture {
-            // Заголовок окна меняется сразу, содержимое под кругом до конца остаётся прежним. Ещё система
+            // Содержимое под кругом до конца остаётся прежним. Система
             // сообщает свою тему с опозданием: смени мы её в конце, мелькнуло бы окно в старых цветах.
             ui.set_themes(still(!dark), still(!dark));
             screen.next = Some((picture, Instant::now()));
@@ -145,6 +149,9 @@ pub struct Screen {
     pictures: Option<tempfile::TempDir>,
     /// Тёмная ли тема у системы: узнаём при запуске, пока не включили свою.
     system_dark: Option<bool>,
+    /// Под какую тему покрашен фон за окном.
+    #[cfg(target_os = "macos")]
+    behind: Option<bool>,
     /// Нажали кнопку темы.
     turn: bool,
     /// Окно рисуется в память, а не на экран.
@@ -190,7 +197,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None, system_dark: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
+        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -211,6 +218,11 @@ impl Screen {
 
     fn ui(&mut self, ui: &mut Ui<'_>) {
         self.focused = ui.window_focused();
+        #[cfg(target_os = "macos")]
+        if self.behind != Some(ui.theme().is_dark()) {
+            self.behind = Some(ui.theme().is_dark());
+            paint_behind(ui.theme().is_dark());
+        }
         if std::mem::take(&mut self.unnoticed) { ui.request_attention(Attention::Informational) }
         if self.system_dark.is_none() {
             self.system_dark = Some(ui.theme().is_dark());
@@ -272,20 +284,23 @@ impl Screen {
         let background = ui.theme().background;
         if self.animated { ui.request_repaint() }
         let head = (self.opened.elapsed().as_secs_f32() * 1.6 % 1.4) * COLUMNS;
-        ui.overlay(Place::Fill).center().bg(background).opacity(opacity).children(|ui| ui.column().gap(16).items_center().children(|ui| {
-            ui.title("LanDrop");
-            if !self.animated { return }
-            ui.stack().w(COLUMNS * 4.0).h(12).rounded(6).overflow_hidden().bg_surface().children(|ui| {
-                ui.canvas(COLUMNS * 4.0, 12).pointer_events_none().paint(|p| for y in 0..3 {
-                    for x in 0..COLUMNS as usize {
-                        let (x, y) = (x as f32, y as f32);
-                        let behind = head - x;
-                        if !(0.0..=WAVE).contains(&behind) || 1.0 - (behind / WAVE * 2.0 - 1.0).abs() < noise(x, y) * 0.8 { continue }
-                        p.rect(Rect::new(x * 4.0, y * 4.0, 4.0, 4.0), lime(x, y));
-                    }
+        ui.overlay(Place::Fill).center().bg(background).opacity(opacity).children(|ui| {
+            title_bar(ui);
+            ui.column().gap(16).items_center().children(|ui| {
+                ui.title("LanDrop");
+                if !self.animated { return }
+                ui.stack().w(COLUMNS * 4.0).h(12).rounded(6).overflow_hidden().bg_surface().children(|ui| {
+                    ui.canvas(COLUMNS * 4.0, 12).pointer_events_none().paint(|p| for y in 0..3 {
+                        for x in 0..COLUMNS as usize {
+                            let (x, y) = (x as f32, y as f32);
+                            let behind = head - x;
+                            if !(0.0..=WAVE).contains(&behind) || 1.0 - (behind / WAVE * 2.0 - 1.0).abs() < noise(x, y) * 0.8 { continue }
+                            p.rect(Rect::new(x * 4.0, y * 4.0, 4.0, 4.0), lime(x, y));
+                        }
+                    });
                 });
             });
-        }));
+        });
     }
 
     fn main(&mut self, ui: &mut Ui<'_>) {
@@ -306,8 +321,9 @@ impl Screen {
         }
         // 0 — панель подключения развёрнута, 1 — свёрнута в маленький QR-код поверх содержимого.
         let k = ui.animate_with("connect", if self.collapsed { 1.0 } else { 0.0 }, Motion::new(0.45).cubic_bezier(0.3, 0.0, 0.0, 1.0));
+        let bar = bar_height(ui);
         ui.stack().fill().children(|ui| {
-            ui.row().fill().p(MARGIN).pr(4.0 + (PANEL + MARGIN) * (1.0 - k)).children(|ui| {
+            ui.row().fill().p(MARGIN).pt(MARGIN + bar).pr(4.0 + (PANEL + MARGIN) * (1.0 - k)).children(|ui| {
                 // Справа место для полосы прокрутки, чтобы она не ложилась на кнопки, снизу — чтобы конец списка выходил из-под кнопки темы и QR-кода.
                 let below = THEME + 16.0 + (SMALL_QR + PIN_GAP + SMALL_PIN - THEME) * k;
                 let (_, area) = ui.scroll().w_fill().h_fill().pr(16).pb(below).gap(24).children_with_response(|ui| {
@@ -318,6 +334,7 @@ impl Screen {
             });
             self.connect(ui, k);
             self.theme_button(ui);
+            title_bar(ui);
         });
         self.known(ui);
         let shown = ui.animate("drop", if ui.files_hovering() { 1.0 } else { 0.0 });
@@ -420,6 +437,7 @@ impl Screen {
             if ui.button("Открыть в браузере").primary().large().clicked() && open::that_detached(url).is_ok() { ui.quit() }
             ui.text(format_args!("http://landrop.local:{}", url.rsplit(':').next().unwrap_or_default())).text_sm().muted().selectable();
             self.update(ui, false);
+            title_bar(ui);
         });
     }
 
@@ -540,7 +558,7 @@ impl Screen {
         let scale = ui.scale_factor();
         // До целых пикселей: иначе QR-код в движении рябит.
         let mix = |from: f32, to: f32| ((from + (to - from) * k) * scale).round() / scale;
-        let height = ui.window_size().1 - 2.0 * MARGIN;
+        let height = ui.window_size().1 - 2.0 * MARGIN - bar_height(ui);
         let link = self.urls.first().map(|url| format!("{url}/#t={}", self.host.app.token()));
         let lift = mix(0.0, SMALL_PIN + PIN_GAP); // место под полоску с PIN-кодом
         let left = self.welcome.as_ref().and_then(|(_, at)| WELCOME.checked_sub(at.elapsed()));
@@ -587,7 +605,7 @@ impl Screen {
                 };
                 // В движении сам QR-код летит поверх панели, а здесь — его пустое место.
                 let place = if k > 0.0 { ui.canvas(QR, QR).pointer_events_none().paint(|_| {}) } else { qr(ui, link, 0.0, false) }.rect();
-                if place.h > 0.0 { self.qr_bottom = MARGIN + height - place.y - place.h }
+                if place.h > 0.0 { self.qr_bottom = ui.window_size().1 - MARGIN - place.y - place.h }
                 match &self.welcome {
                     Some((name, _)) if welcoming && !self.animated => ui.text(format_args!("Подключён: {name}")).font_semibold().truncate(),
                     _ => ui.text("Наведите камеру телефона").font_semibold(),
@@ -866,6 +884,37 @@ fn pin(ui: &mut Ui<'_>, pin: &str, name: Option<&str>, welcoming: bool) {
     });
 }
 
+/// Пока macOS растягивает окно, на новом месте виден его собственный фон. Без этого он серый.
+#[cfg(target_os = "macos")]
+fn paint_behind(dark: bool) {
+    let Some(main) = objc2::MainThreadMarker::new() else { return };
+    let [r, g, b] = if dark { [11.0, 11.0, 13.0] } else { [236.0, 236.0, 239.0] };
+    let color = objc2_app_kit::NSColor::colorWithSRGBRed_green_blue_alpha(r / 255.0, g / 255.0, b / 255.0, 1.0);
+    for window in objc2_app_kit::NSApplication::sharedApplication(main).windows() { window.setBackgroundColor(Some(&color)) }
+}
+
+/// Высота полоски с кнопками окна. Окно рисует её само, поэтому она всегда одного цвета с ним.
+fn bar_height(ui: &Ui<'_>) -> f32 { if MAC { ui.title_bar_insets().height } else { BAR } }
+
+/// На Mac кнопки рисует система поверх полоски, в Windows и Linux — мы.
+fn title_bar(ui: &mut Ui<'_>) {
+    let (left, height) = (if MAC { ui.title_bar_insets().left } else { MARGIN }, bar_height(ui));
+    if height == 0.0 { return } // на весь экран
+    ui.row().absolute().top(0).left(0).w_fill().h(height).pl(left).pr(4).gap(2).items_center().drag_window().children(|ui| {
+        ui.text("LanDrop").text_sm().font_semibold().muted();
+        if MAC { return }
+        ui.spacer();
+        let large = ui.window_maximized();
+        let mut button = |label, icon| ui.button(label).icon(icon).icon_only().tooltip(label).small().ghost().clicked();
+        let minimize = button("Свернуть", IconName::Minus);
+        let resize = if large { button("Восстановить", IconName::WindowRestore) } else { button("Развернуть", IconName::WindowMaximize) };
+        let close = button("Закрыть", IconName::Close);
+        if minimize { ui.minimize_window() }
+        if resize { ui.set_window_maximized(!large) }
+        if close { ui.request_close() }
+    });
+}
+
 fn theme_name(dark: bool) -> &'static str { if dark { "dark" } else { "light" } }
 
 fn theme(dark: bool) -> Theme {
@@ -884,13 +933,27 @@ pub fn run(server: Result<Screen, String>, waker: watch::Sender<Option<Waker>>) 
     let options = Options::new("LanDrop").centered().app_id("landrop")
         .themes(theme(false), theme(true))
         .icon(logo());
-    let options = if server.is_ok() { options.size(820, 660).min_size(700, 620) } else { options.size(330, 200).resizable(false) };
+    let options = if server.is_ok() { options.decorations(MAC).integrated_title_bar(true).size(820, 692).min_size(700, 652) } else { options.size(330, 200).resizable(false) };
     cpui::run(options, Window { server, waker })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Кнопки окна есть только в Windows и Linux: там этот тест и нужен, на Mac их ошибок не видно.
+    #[test]
+    fn title_bar_is_drawn() {
+        struct Bar;
+        impl cpui::App for Bar {
+            fn ui(&mut self, ui: &mut Ui<'_>) { title_bar(ui) }
+        }
+        let mut target = Offscreen::new(700.0, 100.0, 1.0).unwrap();
+        Context::new(theme(true)).frame(&mut target, &mut Bar);
+        let pixels = &target.snapshot().pixels;
+        let drawn = pixels.iter().any(|p| *p != pixels[pixels.len() - 1]);
+        assert_eq!(drawn, !MAC);
+    }
 
     #[test]
     fn first_device_is_selected_and_gives_way() {

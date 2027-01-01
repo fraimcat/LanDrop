@@ -64,7 +64,7 @@ button {
 }
 button:active:not(:disabled) { transform: scale(0.98); }
 .solid, .accept { background: var(--go); color: var(--on-go); }
-.solid:disabled { background: var(--chip); color: var(--soft); cursor: default; }
+.solid:disabled, .accept:disabled { background: var(--chip); color: var(--soft); cursor: default; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 #name:focus-visible, #text:focus-visible { outline-offset: 0; }
 
@@ -156,6 +156,7 @@ button:disabled { color: var(--soft); cursor: default; }
 #text::placeholder { color: var(--soft); opacity: 1; }
 .title { min-height: 2.5rem; display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.75rem; }
 .title h2 { margin: 0; }
+#wait { margin: -0.25rem 0 0.75rem; }
 .title button { min-height: 2.5rem; padding: 0.25rem 1rem; }
 .switch { display: flex; align-items: center; gap: 0.625rem; min-height: 2.5rem; color: var(--soft); font-size: 0.9375rem; cursor: pointer; }
 .switch input { appearance: none; width: 2.75rem; height: 1.625rem; margin: 0; padding: 0.1875rem; background: color-mix(in srgb, var(--ink) 25%, transparent); border-radius: 1rem; cursor: pointer; }

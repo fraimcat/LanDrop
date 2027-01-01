@@ -345,10 +345,12 @@ const isStarting = (t) => t.status === 'offered' && Date.now() - (starting.get(t
 const AT_ONCE = /iPhone|iPad/.test(userAgent) || (userAgent.includes('Mac') && navigator.maxTouchPoints > 1) ? 1 : 2;
 const FROM_HOME_SCREEN = AT_ONCE === 1 && navigator.standalone === true; // только iPhone и iPad
 
+const isLoading = (t) => t.incoming && (['waiting', 'active'].includes(t.status) || isStarting(t));
+
 function startDownloads() {
   const incoming = state.transfers.filter((t) => t.incoming);
   const waiting = incoming.filter((t) => queue.has(t.id) && t.status === 'offered');
-  const busy = incoming.filter((t) => ['waiting', 'active'].includes(t.status) || isStarting(t)).length;
+  const busy = incoming.filter(isLoading).length;
   for (const { id } of waiting.slice(0, Math.max(0, AT_ONCE - busy))) {
     queue.delete(id);
     starting.set(id, Date.now());
@@ -368,6 +370,7 @@ function accept(id) {
     starting.set(id, Date.now());
     window.open(`/api/transfers/${id}/window`);
     render();
+    setTimeout(render, 5000); // окно могло не открыться, тогда файлы снова можно принять
     return;
   }
   queue.add(id);
@@ -661,6 +664,7 @@ function renderTransfer(t) {
   progress.value = t.size ? t.sent / t.size : 1;
   progress.setAttribute('aria-label', `Передача файла ${t.name}`);
   row.querySelector('.accept').hidden = !undecided;
+  row.querySelector('.accept').disabled = FROM_HOME_SCREEN && state.transfers.some(isLoading); // вторую загрузку iPhone там обрывает
   row.querySelector('.actions').hidden = !running;
   setText(row.querySelector('.cancel'), undecided ? 'Отклонить' : 'Отменить');
   if (['done', 'rejected'].includes(t.status)) sentItems.delete(t.id);
@@ -734,6 +738,7 @@ function render() {
   }
   state.transfers.forEach(renderTransfer);
   $('accept-all').hidden = FROM_HOME_SCREEN || $('offers').children.length < 2; // окно открывается только по нажатию, на каждый файл своё
+  $('wait').hidden = !FROM_HOME_SCREEN || !state.transfers.some(isLoading);
   $('offers-section').hidden = !$('offers').children.length;
   $('transfers-section').hidden = !$('transfers').children.length;
   $('animation-switch').hidden = !$('transfers').querySelector('[data-view="running"]');
