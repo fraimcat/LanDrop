@@ -8,7 +8,7 @@ use cpui::{Align, AppControl, Appearance, Attention, Bitmap, Color, Context, Cur
 use qrcode::{Color as Module, QrCode};
 use tokio::sync::watch;
 
-use crate::host::{self, Host};
+use crate::host::{self, Batch, Host};
 use crate::notify;
 use crate::open as opened;
 use crate::server::{Fail, MAX_TEXT, Peer, Status, TransferView, View};
@@ -472,13 +472,15 @@ impl Screen {
         }
         if view.transfers.iter().any(|t| undecided(&t)) {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.row().w_fill().items_center().children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.heading("Вам отправляют");
                     ui.spacer();
                     let offers = || view.transfers.iter().filter(undecided);
-                    if offers().count() > 1 && ui.button("Принять всё").small().primary().clicked() {
+                    if offers().count() < 2 { return }
+                    if ui.button("Принять всё").small().primary().clicked() {
                         for t in offers() { self.host.accept(t.id.clone()) }
                     }
+                    if ui.button("Скопировать всё").small().clicked() { self.copy(offers().map(|t| t.id.clone()).collect()) }
                 });
                 for t in view.transfers.iter().filter(undecided) { ui.key(&t.id, |ui| self.offer(ui, t)) }
             });
@@ -502,17 +504,19 @@ impl Screen {
         }
     }
 
+    /// Принимает файлы сразу в буфер обмена, минуя «Загрузки».
+    fn copy(&mut self, ids: Vec<String>) {
+        let Ok(folder) = self.temp() else { return self.error = "Не удалось создать временную папку".into() };
+        let batch = Batch { folder, ready: Arc::default() };
+        for id in ids { self.host.receive(id, Some(batch.clone())) }
+    }
+
     fn offer(&mut self, ui: &mut Ui<'_>, t: &TransferView) {
         ui.column().w_fill().p(16).gap(14).rounded(20).bg_surface().children(|ui| {
             ui.row().w_fill().gap(14).items_center().children(|ui| { self.icon(ui, t, 64.0); about(ui, t, "") });
             ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Принять").primary().w_fill().clicked() { self.host.accept(t.id.clone()) }
-                if ui.button("Скопировать").w_fill().clicked() {
-                    match self.temp() {
-                        Ok(folder) => self.host.receive(t.id.clone(), Some(folder)),
-                        Err(_) => self.error = "Не удалось создать временную папку".into(),
-                    }
-                }
+                if ui.button("Скопировать").w_fill().clicked() { self.copy(vec![t.id.clone()]) }
                 if ui.button("Отклонить").w_fill().clicked() { self.host.app.cancel(&t.id, true, false) }
             });
         });

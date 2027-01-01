@@ -38,6 +38,10 @@ pub struct Host {
     runtime: Handle,
 }
 
+/// Файлы, которые принимают сразу в буфер обмена: все, что нажали вместе, окажутся в нём вместе.
+#[derive(Clone)]
+pub struct Batch { pub folder: PathBuf, pub ready: Arc<Mutex<Vec<PathBuf>>> }
+
 /// Файлы одной отправки с размерами на момент выбора: один файл или вся папка.
 type Files = VecDeque<(PathBuf, u64)>;
 
@@ -230,9 +234,13 @@ impl Host {
     /// Кладёт в буфер обмена сам файл, а не его содержимое.
     pub fn copy(&self, id: &str) -> std::result::Result<(), String> {
         let Some(path) = self.file(id) else { return Ok(()) };
-        let copied = self.clipboard.lock().unwrap().as_mut().is_some_and(|board| board.set().file_list(&[path]).is_ok());
+        if self.put(id, &[path]) { Ok(()) } else { Err("Не удалось скопировать файл".into()) }
+    }
+
+    fn put(&self, id: &str, files: &[PathBuf]) -> bool {
+        let copied = self.clipboard.lock().unwrap().as_mut().is_some_and(|board| board.set().file_list(files).is_ok());
         if let Some(copy) = self.copies.lock().unwrap().get_mut(id) { *copy = copied }
-        if copied { Ok(()) } else { Err("Не удалось скопировать файл".into()) }
+        copied
     }
 
     /// Получилось ли скопировать: None — передачу приняли как обычно, в «Загрузки».
@@ -272,20 +280,22 @@ impl Host {
 
     pub fn accept(self: &Arc<Host>, id: String) { self.receive(id, None) }
 
-    /// С временной папкой файл сохраняется в неё и сразу попадает в буфер обмена.
-    pub fn receive(self: &Arc<Host>, id: String, temp: Option<PathBuf>) {
+    /// С `batch` файл сохраняется в её папку и сразу попадает в буфер обмена к уже готовым.
+    pub fn receive(self: &Arc<Host>, id: String, batch: Option<Batch>) {
         if !self.queue.lock().unwrap().insert(id.clone()) { return }
-        if temp.is_some() { self.copies.lock().unwrap().insert(id.clone(), true); }
+        if batch.is_some() { self.copies.lock().unwrap().insert(id.clone(), true); }
         let host = self.clone();
         self.runtime.spawn(async move {
             let _turn = host.turns.acquire().await;
             host.queue.lock().unwrap().remove(&id);
             let Ok(mut download) = host.app.clone().accept(id.clone()).await else { return };
             // Если передачу уже отменили, прежняя причина останется.
-            if host.save(&id, &mut download, temp.as_ref().unwrap_or(&host.folder)).await.is_err() {
+            if host.save(&id, &mut download, batch.as_ref().map_or(&host.folder, |b| &b.folder)).await.is_err() {
                 host.app.finish(&id, Status::Failed, Some("Не удалось сохранить файл"));
-            } else if temp.is_some() {
-                let _ = host.copy(&id); // об этом скажет строка передачи
+            } else if let (Some(batch), Some(path)) = (batch, host.file(&id)) {
+                let mut ready = batch.ready.lock().unwrap();
+                ready.push(path);
+                host.put(&id, &ready); // не вышло — об этом скажет строка передачи
             }
         });
     }
@@ -456,14 +466,16 @@ mod tests {
         for _ in 0..500 { if ready() { break } tokio::time::sleep(Duration::from_millis(10)).await }
         assert!(ready(), "{:?}", files(&b));
 
-        // «Скопировать»: файл ложится во временную папку, а в обычной ничего не появляется.
-        let (before, temp) = (files(&b), root.join("temp"));
-        a.send(&to, std::slice::from_ref(&source)).unwrap();
-        let id = last(&b).id;
-        b.receive(id.clone(), Some(temp.clone()));
-        for _ in 0..500 { if b.copied(&id) == Some(false) { break } tokio::time::sleep(Duration::from_millis(10)).await }
-        assert_eq!((b.copied(&id), b.file(&id)), (Some(false), Some(temp.join("фото.bin"))));
-        assert_eq!((fs::read(temp.join("фото.bin")).unwrap(), files(&b)), (vec![1; 1000], before));
+        // «Скопировать всё»: файлы ложатся во временную папку и собираются вместе, а в обычной ничего не появляется.
+        let (before, batch) = (files(&b), Batch { folder: root.join("temp"), ready: Arc::default() });
+        a.send(&to, &[source.clone(), source.clone(), trip.clone()]).unwrap();
+        let offered: Vec<_> = app.view(b.device).transfers.into_iter().filter(|t| t.status == Status::Offered).map(|t| t.id).collect();
+        for id in &offered { b.receive(id.clone(), Some(batch.clone())) }
+        for _ in 0..500 { if batch.ready.lock().unwrap().len() == 3 { break } tokio::time::sleep(Duration::from_millis(10)).await }
+        let mut ready = batch.ready.lock().unwrap().clone();
+        ready.sort();
+        assert_eq!(ready, ["Отпуск", "фото (1).bin", "фото.bin"].map(|name| batch.folder.join(name)));
+        assert_eq!((fs::read(&ready[2]).unwrap(), files(&b)), (vec![1; 1000], before));
 
         // Одна отправка двоим: каждому своя передача, оба файла целы.
         let c = Host::new(app.clone(), root.join("c"), Handle::current());
