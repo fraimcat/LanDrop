@@ -145,8 +145,8 @@ pub struct Screen {
     unnoticed: bool,
     /// Когда последний раз нажимали «Вставить».
     pasted: Option<Instant>,
-    /// Картинки, вставленные из буфера; папка удаляется вместе с окном.
-    pictures: Option<tempfile::TempDir>,
+    /// Картинки из буфера и файлы, принятые сразу в буфер.
+    temp: Option<tempfile::TempDir>,
     /// Тёмная ли тема у системы: узнаём при запуске, пока не включили свою.
     system_dark: Option<bool>,
     /// Под какую тему покрашен фон за окном.
@@ -197,7 +197,7 @@ impl Screen {
         let name = host.app.view(host.device).me.name;
         // Без сети QR-кода нет, и свёрнутую панель было бы нечем развернуть.
         let collapsed = !urls.is_empty() && host::saved("collapsed");
-        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, pictures: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
+        Screen { host, update, urls, name, text: String::new(), two_rows: false, typing: false, selected: Selected::default(), staged: Vec::new(), previews: HashMap::new(), logo: logo(), error: String::new(), collapsed, animated: !host::saved("still"), opened: Instant::now(), risen: false, welcomed: HashSet::new(), welcome: None, qr_bottom: 0.0, seen: HashSet::new(), focused: true, unnoticed: false, pasted: None, temp: None, system_dark: None, #[cfg(target_os = "macos")] behind: None, turn: false, drawing: false, next: None, scrolled: 0.0 }
     }
 
     /// Сообщает о новых входящих. Работает и тогда, когда окно свёрнуто и не рисуется.
@@ -480,7 +480,7 @@ impl Screen {
                     ui.spacer();
                     let running = view.transfers.iter().any(|t| !t.status.ended() && !undecided(&t));
                     if running && ui.switch(&mut self.animated, "Анимация").changed() { host::save("still", !self.animated) }
-                    let received = view.transfers.iter().any(|t| t.incoming && t.text.is_none() && t.status == Status::Done);
+                    let received = view.transfers.iter().any(|t| t.incoming && t.text.is_none() && t.status == Status::Done && host.copied(&t.id).is_none());
                     if received && ui.button("Открыть папку").small().clicked() {
                         let _ = open::that_detached(&self.host.folder);
                     }
@@ -492,11 +492,17 @@ impl Screen {
         }
     }
 
-    fn offer(&self, ui: &mut Ui<'_>, t: &TransferView) {
+    fn offer(&mut self, ui: &mut Ui<'_>, t: &TransferView) {
         ui.column().w_fill().p(16).gap(14).rounded(20).bg_surface().children(|ui| {
             ui.row().w_fill().gap(14).items_center().children(|ui| { self.icon(ui, t, 64.0); about(ui, t, "") });
             ui.row().w_fill().gap(8).children(|ui| {
                 if ui.button("Принять").primary().w_fill().clicked() { self.host.accept(t.id.clone()) }
+                if ui.button("Скопировать").w_fill().clicked() {
+                    match self.temp() {
+                        Ok(folder) => self.host.receive(t.id.clone(), Some(folder)),
+                        Err(_) => self.error = "Не удалось создать временную папку".into(),
+                    }
+                }
                 if ui.button("Отклонить").w_fill().clicked() { self.host.app.cancel(&t.id, true, false) }
             });
         });
@@ -507,14 +513,21 @@ impl Screen {
         let repeats = !t.incoming && matches!(t.status, Status::Canceled | Status::Failed);
         ui.row().w_fill().gap(14).items_center().children(|ui| {
             self.icon(ui, t, 48.0);
-            about(ui, t, "");
+            about(ui, t, match self.host.copied(&t.id) {
+                Some(true) => "Скопировано, можно вставить",
+                Some(false) => "Получено, но не скопировано",
+                None => "Получено, лежит в «Загрузках»",
+            });
             let Some(exists) = self.host.has_file(&t.id).filter(|_| opens || repeats) else { return };
             let online = opens || view.devices.iter().any(|d| d.id == t.peer_id);
             let label = if !exists { "Файла уже нет" } else if opens { "Открыть" } else { "Отправить ещё раз" };
-            if ui.button(label).small().disabled(!exists || !online).clicked() {
-                let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
-                self.error = done.err().unwrap_or_default();
-            }
+            ui.row().gap(8).children(|ui| {
+                if opens && exists && ui.button("Скопировать").small().clicked() { self.error = self.host.copy(&t.id).err().unwrap_or_default() }
+                if ui.button(label).small().disabled(!exists || !online).clicked() {
+                    let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
+                    self.error = done.err().unwrap_or_default();
+                }
+            });
         });
     }
 
@@ -687,9 +700,14 @@ impl Screen {
         }
     }
 
+    /// Папка, которая удаляется вместе с окном.
+    fn temp(&mut self) -> std::io::Result<PathBuf> {
+        if self.temp.is_none() { self.temp = Some(tempfile::tempdir()?) }
+        Ok(self.temp.as_ref().expect("только что создана").path().to_owned())
+    }
+
     fn picture(&mut self, png: &[u8]) -> std::io::Result<PathBuf> {
-        if self.pictures.is_none() { self.pictures = Some(tempfile::tempdir()?) }
-        let folder = self.pictures.as_ref().expect("только что создана").path();
+        let folder = self.temp()?;
         let path = (1..).map(|n| folder.join(format!("Картинка {n}.png"))).find(|path| !path.exists()).expect("номера не кончаются");
         std::fs::write(&path, png)?;
         Ok(path)
@@ -742,15 +760,15 @@ fn size(t: &TransferView) -> String {
 }
 
 /// offered — что написать о файле, который ещё не начали принимать.
-fn about(ui: &mut Ui<'_>, t: &TransferView, offered: &str) {
+/// `note` — что сказать о входящей, которая ещё не началась или уже получена.
+fn about(ui: &mut Ui<'_>, t: &TransferView, note: &str) {
     let status = match t.status {
-        Status::Offered if t.incoming => offered.into(),
+        Status::Offered | Status::Done if t.incoming => note.into(),
         Status::Offered => "Ждём, пока получатель примет".into(),
         Status::Waiting => "Начинаем…".into(),
         Status::Active if let Some(paused) = t.paused => paused.into(),
         Status::Active if t.speed > 0 => format!("{}/с\nосталось {}", format_size(t.speed), format_time((t.size - t.sent).div_ceil(t.speed))),
         Status::Active => "Начинаем…".into(),
-        Status::Done if t.incoming => "Получено, лежит в «Загрузках»".into(),
         Status::Done => "Отправлено".into(),
         Status::Rejected if t.incoming => "Вы отклонили файл".into(),
         Status::Rejected => "Получатель отклонил файл".into(),

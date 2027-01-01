@@ -629,7 +629,7 @@ async fn browser_keeps_the_page_but_not_the_answers() {
     let version = html.split_once("/client.js").unwrap().1.split_once('"').unwrap().0;
     assert!(version.starts_with("?v=") && version.len() > 10 && !html.contains("{version}"));
     assert_eq!(page.headers["cache-control"], "max-age=31536000");
-    for file in ["/client.js", "/style.css", "/icon.png"] {
+    for file in ["/client.js", "/style.css", "/icon.png", "/icon-home.png"] {
         assert!(html.contains(&format!("{file}{version}")));
         assert_eq!(get(&format!("{file}{version}")).await.headers["cache-control"], "max-age=31536000");
         assert_eq!(get(file).await.headers["cache-control"], "no-store");

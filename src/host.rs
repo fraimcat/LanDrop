@@ -30,6 +30,10 @@ pub struct Host {
     queue: Mutex<HashSet<String>>,
     /// id передачи -> отправленный или полученный файл либо папка; None — на диске его уже нет.
     paths: Mutex<HashMap<String, Option<PathBuf>>>,
+    /// id передачи, принятой сразу в буфер обмена -> получилось ли скопировать.
+    copies: Mutex<HashMap<String, bool>>,
+    /// Живёт вместе с программой: на Linux скопированное пропадает, как только его закрыть.
+    clipboard: Mutex<Option<arboard::Clipboard>>,
     turns: Semaphore,
     runtime: Handle,
 }
@@ -128,7 +132,9 @@ impl Drop for Part {
 impl Host {
     pub fn new(app: Arc<App>, folder: PathBuf, runtime: Handle) -> Arc<Host> {
         let device = app.add_host(&saved_name());
-        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), paths: Mutex::default(), turns: Semaphore::new(AT_ONCE), runtime })
+        // Тесты не трогают настоящий буфер обмена.
+        let clipboard = Mutex::new(if cfg!(test) { None } else { arboard::Clipboard::new().ok() });
+        Arc::new(Host { app, device, folder, files: Mutex::default(), queue: Mutex::default(), paths: Mutex::default(), copies: Mutex::default(), clipboard, turns: Semaphore::new(AT_ONCE), runtime })
     }
 
     /// Начинает отправку, когда получатель принял файл, и сообщает окну о каждом изменении.
@@ -221,6 +227,17 @@ impl Host {
         open::that_detached(path).map_err(|_| "Не удалось открыть файл: для него нет программы".into())
     }
 
+    /// Кладёт в буфер обмена сам файл, а не его содержимое.
+    pub fn copy(&self, id: &str) -> std::result::Result<(), String> {
+        let Some(path) = self.file(id) else { return Ok(()) };
+        let copied = self.clipboard.lock().unwrap().as_mut().is_some_and(|board| board.set().file_list(&[path]).is_ok());
+        if let Some(copy) = self.copies.lock().unwrap().get_mut(id) { *copy = copied }
+        if copied { Ok(()) } else { Err("Не удалось скопировать файл".into()) }
+    }
+
+    /// Получилось ли скопировать: None — передачу приняли как обычно, в «Загрузки».
+    pub fn copied(&self, id: &str) -> Option<bool> { self.copies.lock().unwrap().get(id).copied() }
+
     /// Отправляет тот же файл тому же устройству новой передачей, а прежнюю убирает из списка.
     pub fn resend(&self, id: &str, to: &str) -> std::result::Result<(), String> {
         let Some(path) = self.file(id) else { return Ok(()) };
@@ -253,38 +270,44 @@ impl Host {
     /// Принят, но ждёт, пока закончатся другие.
     pub fn is_queued(&self, id: &str) -> bool { self.queue.lock().unwrap().contains(id) }
 
-    pub fn accept(self: &Arc<Host>, id: String) {
+    pub fn accept(self: &Arc<Host>, id: String) { self.receive(id, None) }
+
+    /// С временной папкой файл сохраняется в неё и сразу попадает в буфер обмена.
+    pub fn receive(self: &Arc<Host>, id: String, temp: Option<PathBuf>) {
         if !self.queue.lock().unwrap().insert(id.clone()) { return }
+        if temp.is_some() { self.copies.lock().unwrap().insert(id.clone(), true); }
         let host = self.clone();
         self.runtime.spawn(async move {
             let _turn = host.turns.acquire().await;
             host.queue.lock().unwrap().remove(&id);
             let Ok(mut download) = host.app.clone().accept(id.clone()).await else { return };
             // Если передачу уже отменили, прежняя причина останется.
-            if host.save(&id, &mut download).await.is_err() {
+            if host.save(&id, &mut download, temp.as_ref().unwrap_or(&host.folder)).await.is_err() {
                 host.app.finish(&id, Status::Failed, Some("Не удалось сохранить файл"));
+            } else if temp.is_some() {
+                let _ = host.copy(&id); // об этом скажет строка передачи
             }
         });
     }
 
-    async fn save(&self, id: &str, download: &mut Download) -> Result<()> {
-        fs::create_dir_all(&self.folder)?;
-        let part = Part(self.folder.join(format!(".landrop-{id}")));
+    async fn save(&self, id: &str, download: &mut Download, folder: &Path) -> Result<()> {
+        fs::create_dir_all(folder)?;
+        let part = Part(folder.join(format!(".landrop-{id}")));
         let name = safe_name(&download.name);
         if download.files.is_empty() {
             write(download, &part.0, download.size).await?;
-            let path = reserve(&self.folder, &name)?;
+            let path = reserve(folder, &name)?;
             fs::rename(&part.0, &path).inspect_err(|_| { let _ = fs::remove_file(&path); })?;
             self.paths.lock().unwrap().insert(id.into(), Some(path));
             return Ok(());
         }
         for (path, size) in std::mem::take(&mut download.files) {
             let (folders, name) = path.rsplit_once('/').unwrap_or(("", &path));
-            let folder = folders.split('/').filter(|f| !f.is_empty()).fold(part.0.clone(), |folder, name| folder.join(safe_name(name)));
-            fs::create_dir_all(&folder)?;
-            write(download, &reserve(&folder, &safe_name(name))?, size).await?;
+            let inner = folders.split('/').filter(|f| !f.is_empty()).fold(part.0.clone(), |folder, name| folder.join(safe_name(name)));
+            fs::create_dir_all(&inner)?;
+            write(download, &reserve(&inner, &safe_name(name))?, size).await?;
         }
-        let path = place(&part.0, &self.folder, &name)?;
+        let path = place(&part.0, folder, &name)?;
         self.paths.lock().unwrap().insert(id.into(), Some(path));
         Ok(())
     }
@@ -432,6 +455,15 @@ mod tests {
         let ready = || { let names = files(&b); names.len() == before + 6 && names.iter().all(|name| !name.starts_with('.')) };
         for _ in 0..500 { if ready() { break } tokio::time::sleep(Duration::from_millis(10)).await }
         assert!(ready(), "{:?}", files(&b));
+
+        // «Скопировать»: файл ложится во временную папку, а в обычной ничего не появляется.
+        let (before, temp) = (files(&b), root.join("temp"));
+        a.send(&to, std::slice::from_ref(&source)).unwrap();
+        let id = last(&b).id;
+        b.receive(id.clone(), Some(temp.clone()));
+        for _ in 0..500 { if b.copied(&id) == Some(false) { break } tokio::time::sleep(Duration::from_millis(10)).await }
+        assert_eq!((b.copied(&id), b.file(&id)), (Some(false), Some(temp.join("фото.bin"))));
+        assert_eq!((fs::read(temp.join("фото.bin")).unwrap(), files(&b)), (vec![1; 1000], before));
 
         // Одна отправка двоим: каждому своя передача, оба файла целы.
         let c = Host::new(app.clone(), root.join("c"), Handle::current());

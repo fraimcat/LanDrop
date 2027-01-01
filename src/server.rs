@@ -252,10 +252,12 @@ const STYLE: &[u8] = include_bytes!("../public/style.css");
 /// Видна в окне загрузки на iPhone, пока файл не скачается целиком.
 const WINDOW: &str = include_str!("../public/window.html");
 const ICON: &[u8] = include_bytes!("../assets/icon-256.png");
+/// Без полей и скруглений: прозрачное iPhone заливает чёрным, а углы скругляет сам.
+const HOME_ICON: &[u8] = include_bytes!("../assets/icon-home.png");
 static PAGE: LazyLock<String> = LazyLock::new(|| {
     let page = include_str!("../public/index.html");
     let mut hasher = DefaultHasher::new();
-    (page, CLIENT, STYLE, ICON).hash(&mut hasher);
+    (page, CLIENT, STYLE, ICON, HOME_ICON).hash(&mut hasher);
     page.replace("{version}", &format!("{:016x}", hasher.finish()))
 });
 
@@ -794,6 +796,7 @@ impl App {
                 "/client.js" => Some(("text/javascript; charset=utf-8", CLIENT)),
                 "/style.css" => Some(("text/css; charset=utf-8", STYLE)),
                 "/icon.png" => Some(("image/png", ICON)),
+                "/icon-home.png" => Some(("image/png", HOME_ICON)),
                 _ => None,
             };
             if let Some((content_type, body)) = file {
