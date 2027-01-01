@@ -15,7 +15,7 @@ pub fn show(id: &str, title: &str, body: &str) {
         content.setTitle(&title);
         content.setBody(&body);
         content.setSound(Some(&UNNotificationSound::defaultSound()));
-        // Одинаковый номер: новое уведомление заменяет прежнее, а не копится.
+        // С тем же номером новое уведомление заменяет прежнее, а не копится.
         let request = UNNotificationRequest::requestWithIdentifier_content_trigger(&id, &content, None);
         UNUserNotificationCenter::currentNotificationCenter().addNotificationRequest_withCompletionHandler(&request, None);
     });

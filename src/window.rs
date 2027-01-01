@@ -216,16 +216,11 @@ impl Screen {
             self.unnoticed = true;
         }
         let files = || transfers.iter().filter(|t| t.incoming && t.text.is_none());
-        let loading = files().any(|t| matches!(t.status, Status::Waiting | Status::Active) || self.host.is_queued(&t.id));
         let done = files().filter(|t| t.status == Status::Done).map(|t| t.id.clone()).collect();
-        let ready = news(&mut self.told, done, loading, self.focused);
-        if let Some(t) = files().find(|t| ready.contains(&t.id)) {
-            let (title, body) = match self.host.copied(&t.id) {
-                _ if ready.len() > 1 => ("Загружено", format!("Файлов: {}", ready.len())),
-                Some(true) => ("Скопировано, можно вставить", t.name.clone()),
-                _ => ("Загружено", t.name.clone()),
-            };
-            notify::show("ready", title, &body);
+        let ready = news(&mut self.told, done, self.focused);
+        for t in files().filter(|t| ready.contains(&t.id)) {
+            let title = if self.host.copied(&t.id) == Some(true) { "Скопировано, можно вставить" } else { "Загружено" };
+            notify::show(&t.id, title, &format!("{} · от: {}", t.name, t.peer));
             self.unnoticed = true;
         }
         self.seen = transfers.into_iter().filter(|t| t.incoming).map(|t| t.id).collect();
@@ -764,10 +759,8 @@ impl Screen {
 
 fn logo() -> Bitmap { Bitmap::from_png(include_bytes!("../assets/icon-256.png")).expect("иконка вшита в программу") }
 
-/// О каких загруженных файлах пора сообщить. Пока идут остальные, ждём: одно уведомление на все.
-/// Когда окно на виду, человек видит их и так.
-fn news(told: &mut HashSet<String>, done: HashSet<String>, loading: bool, focused: bool) -> HashSet<String> {
-    if loading && !focused { return HashSet::new() }
+/// О каких загруженных файлах сообщить. Когда окно на виду, человек видит их и так.
+fn news(told: &mut HashSet<String>, done: HashSet<String>, focused: bool) -> HashSet<String> {
     let new = if focused { HashSet::new() } else { done.difference(told).cloned().collect() };
     *told = done;
     new
@@ -998,15 +991,14 @@ mod tests {
     }
 
     #[test]
-    fn loaded_files_are_announced_once_and_together() {
+    fn loaded_files_are_announced_once() {
         let ids = |ids: &[&str]| -> HashSet<String> { ids.iter().map(|id| id.to_string()).collect() };
         let mut told = HashSet::new();
-        assert_eq!(news(&mut told, ids(&["a"]), true, false), ids(&[]));
-        assert_eq!(news(&mut told, ids(&["a", "b"]), false, false), ids(&["a", "b"]));
-        assert_eq!(news(&mut told, ids(&["a", "b"]), false, false), ids(&[]));
+        assert_eq!(news(&mut told, ids(&["a"]), false), ids(&["a"]));
+        assert_eq!(news(&mut told, ids(&["a", "b"]), false), ids(&["b"]));
         // Загрузилось на глазах: когда окно уберут, сообщать уже не о чем.
-        assert_eq!(news(&mut told, ids(&["a", "b", "c"]), true, true), ids(&[]));
-        assert_eq!(news(&mut told, ids(&["a", "b", "c", "d"]), false, false), ids(&["d"]));
+        assert_eq!(news(&mut told, ids(&["a", "b", "c"]), true), ids(&[]));
+        assert_eq!(news(&mut told, ids(&["a", "b", "c", "d"]), false), ids(&["d"]));
     }
 
     #[test]
