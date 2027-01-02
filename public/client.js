@@ -378,6 +378,7 @@ function accept(id) {
   render();
 }
 
+const isRunning = (t) => ['offered', 'waiting', 'active'].includes(t.status);
 const isUndecided = (t) => t.incoming && t.status === 'offered' && !queue.has(t.id) && !isStarting(t);
 
 $('accept-all').addEventListener('click', () => {
@@ -612,6 +613,10 @@ function setText(element, text) {
 // Убирает законченное из списка только у себя, сам файл остаётся.
 const hide = (id) => api(`/api/transfers/${id}/hide`, post({})).catch(showError);
 
+$('clear').addEventListener('click', () => {
+  for (const t of state.transfers) if (!isRunning(t)) hide(t.id);
+});
+
 function createRow(id) {
   const row = $('transfer-template').content.firstElementChild.cloneNode(true);
   row.querySelector('.accept').addEventListener('click', () => accept(id));
@@ -652,7 +657,7 @@ function renderTransfer(t) {
   if (t.text !== undefined) return renderMessage(t);
   const row = rows.get(t.id) ?? createRow(t.id);
   const undecided = isUndecided(t);
-  const running = ['offered', 'waiting', 'active'].includes(t.status);
+  const running = isRunning(t);
   row.dataset.status = t.status;
   row.dataset.view = undecided ? 'offer' : running ? 'running' : 'ended';
   setText(row.querySelector('.file-name'), t.name);
@@ -737,7 +742,8 @@ function render() {
     if (!ids.has(id)) {
       row.remove();
       rows.delete(id);
-      frames.get(id)?.remove();
+      const frame = frames.get(id);
+      if (frame) setTimeout(() => frame.remove(), 600_000); // файл могут ещё не успеть подтвердить или сохранить
       for (const map of [frames, starting, queue, sentItems]) map.delete(id);
     }
   }
@@ -747,6 +753,7 @@ function render() {
   $('offers-section').hidden = !$('offers').children.length;
   $('transfers-section').hidden = !$('transfers').children.length;
   $('animation-switch').hidden = !$('transfers').querySelector('[data-view="running"]');
+  $('clear').hidden = !$('animation-switch').hidden; // вдвоём им на телефоне тесно
   $('empty').hidden = rows.size > 0;
   redraw(); // разделы могли только что показаться, а до этого у узоров не было размера
 }
