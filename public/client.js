@@ -189,7 +189,7 @@ async function sendFiles(items, to) {
 // Тот же файл тому же устройству новой передачей, прежняя уходит из списка.
 async function sendAgain(id) {
   const old = state.transfers.find((t) => t.id === id);
-  if (await sendFiles([sentItems.get(id)], [old.peer_id])) await api(`/api/transfers/${id}/hide`, post({})).catch(showError);
+  if (await sendFiles([sentItems.get(id)], [old.peer_id])) await hide(id);
 }
 
 let previews = Promise.resolve(); // по одной: большое фото занимает много памяти
@@ -609,10 +609,14 @@ function setText(element, text) {
   if (element.textContent !== text) element.textContent = text;
 }
 
+// Убирает законченное из списка только у себя, сам файл остаётся.
+const hide = (id) => api(`/api/transfers/${id}/hide`, post({})).catch(showError);
+
 function createRow(id) {
   const row = $('transfer-template').content.firstElementChild.cloneNode(true);
   row.querySelector('.accept').addEventListener('click', () => accept(id));
   row.querySelector('.cancel').addEventListener('click', () => { queue.delete(id); cancel(id); });
+  row.querySelector('.hide').addEventListener('click', () => hide(id));
   const again = row.querySelector('.again');
   again.addEventListener('click', async () => {
     again.dataset.busy = again.disabled = true; // второе нажатие отправило бы файл дважды
@@ -637,7 +641,7 @@ function renderMessage(t) {
   row.querySelector('.actions').hidden = !t.incoming;
   const button = row.querySelector('.copy');
   button.addEventListener('click', () => copy(t.text, button));
-  row.querySelector('.hide').addEventListener('click', () => api(`/api/transfers/${t.id}/hide`, post({})).catch(showError));
+  row.querySelector('.hide').addEventListener('click', () => hide(t.id));
   const open = row.querySelector('.open');
   if (isLink(t.text)) open.href = t.text; else open.hidden = true;
   rows.set(t.id, row);
@@ -669,6 +673,7 @@ function renderTransfer(t) {
   setText(row.querySelector('.cancel'), undecided ? 'Отклонить' : 'Отменить');
   if (['done', 'rejected'].includes(t.status)) sentItems.delete(t.id);
   const again = row.querySelector('.again');
+  row.querySelector('.hide').hidden = running;
   again.hidden = running || !sentItems.has(t.id);
   again.disabled = 'busy' in again.dataset || !state.devices.some((d) => d.id === t.peer_id);
   const place = row.parentNode;

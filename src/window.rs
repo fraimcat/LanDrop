@@ -493,11 +493,16 @@ impl Screen {
         }
         if view.transfers.iter().any(|t| !undecided(&t)) {
             ui.column().w_fill().gap(12).children(|ui| {
-                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
                     ui.heading("Передачи");
                     ui.spacer();
                     let running = view.transfers.iter().any(|t| !t.status.ended() && !undecided(&t));
                     if running && ui.switch(&mut self.animated, "Анимация").changed() { host::save("still", !self.animated) }
+                    let ended = || view.transfers.iter().filter(|t| t.status.ended());
+                    // Рядом с переключателем в узкой колонке кнопке не хватает места.
+                    if !running && ended().next().is_some() && ui.button("Очистить историю").small().clicked() {
+                        for t in ended() { self.host.app.hide(&t.id, self.host.device) }
+                    }
                     let received = view.transfers.iter().any(|t| t.incoming && t.text.is_none() && t.status == Status::Done && host.copied(&t.id).is_none());
                     if received && ui.button("Открыть папку").small().clicked() {
                         let _ = open::that_detached(&self.host.folder);
@@ -533,23 +538,34 @@ impl Screen {
         let repeats = !t.incoming && matches!(t.status, Status::Canceled | Status::Failed);
         ui.row().w_fill().gap(14).items_center().children(|ui| {
             self.icon(ui, t, 48.0);
-            about(ui, t, match self.host.copied(&t.id) {
-                Some(true) => "Скопировано",
-                Some(false) => "Не скопировано",
-                None => "Получено, лежит в «Загрузках»",
-            });
-            let Some(exists) = self.host.has_file(&t.id).filter(|_| opens || repeats) else { return };
-            let online = opens || view.devices.iter().any(|d| d.id == t.peer_id);
-            let label = if !exists { "Файла уже нет" } else if opens { "Открыть" } else { "Отправить ещё раз" };
-            ui.row().gap(8).children(|ui| {
-                if exists && self.host.copied(&t.id).is_some() && ui.button("Сохранить").small().disabled(self.host.is_queued(&t.id)).clicked() { self.host.keep(t.id.clone(), &t.name) }
-                if opens && exists && ui.button("Скопировать").small().clicked() { self.error = self.host.copy(&t.id).err().unwrap_or_default() }
-                if ui.button(label).small().disabled(!exists || !online).clicked() {
-                    let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
-                    self.error = done.err().unwrap_or_default();
-                }
+            ui.column().w_fill().children(|ui| {
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    ui.text(&t.name).w_fill().font_semibold().truncate();
+                    self.dismiss(ui, t);
+                });
+                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                    details(ui, t, match self.host.copied(&t.id) {
+                        Some(true) => "Скопировано",
+                        Some(false) => "Не скопировано",
+                        None => "Получено, лежит в «Загрузках»",
+                    });
+                    let Some(exists) = self.host.has_file(&t.id).filter(|_| opens || repeats) else { return };
+                    let online = opens || view.devices.iter().any(|d| d.id == t.peer_id);
+                    let label = if !exists { "Файла уже нет" } else if opens { "Открыть" } else { "Отправить ещё раз" };
+                    if exists && self.host.copied(&t.id).is_some() && ui.button("Сохранить").small().disabled(self.host.is_queued(&t.id)).clicked() { self.host.keep(t.id.clone(), &t.name) }
+                    if opens && exists && ui.button("Скопировать").small().clicked() { self.error = self.host.copy(&t.id).err().unwrap_or_default() }
+                    if ui.button(label).small().disabled(!exists || !online).clicked() {
+                        let done = if opens { self.host.open(&t.id) } else { self.host.resend(&t.id, &t.peer_id) };
+                        self.error = done.err().unwrap_or_default();
+                    }
+                });
             });
         });
+    }
+
+    /// Крестик убирает законченное из списка, сам файл остаётся.
+    fn dismiss(&self, ui: &mut Ui<'_>, t: &TransferView) {
+        if ui.button("Убрать").icon(IconName::Close).icon_only().tooltip("Убрать").small().ghost().clicked() { self.host.app.hide(&t.id, self.host.device) }
     }
 
     fn icon(&self, ui: &mut Ui<'_>, t: &TransferView, size: f32) {
@@ -738,7 +754,7 @@ impl Screen {
         ui.column().w_fill().p(16).gap(10).rounded(20).bg_surface().children(|ui| {
             ui.row().w_fill().gap(8).items_center().children(|ui| {
                 ui.text(format_args!("{}: {}", if t.incoming { "От" } else { "Для" }, t.peer)).w_fill().text_sm().muted().truncate();
-                if ui.button("Убрать").icon(IconName::Close).icon_only().tooltip("Убрать").small().ghost().clicked() { self.host.app.hide(&t.id, self.host.device) }
+                self.dismiss(ui, t);
             });
             ui.text(text).w_fill().selectable().line_clamp(12);
             if !t.incoming { return }
@@ -790,6 +806,14 @@ fn size(t: &TransferView) -> String {
 /// offered — что написать о файле, который ещё не начали принимать.
 /// `note` — что сказать о входящей, которая ещё не началась или уже получена.
 fn about(ui: &mut Ui<'_>, t: &TransferView, note: &str) {
+    ui.column().w_fill().gap(3).children(|ui| {
+        ui.text(&t.name).w_fill().font_semibold().truncate();
+        details(ui, t, note);
+    });
+}
+
+/// Размер, собеседник и чем занята передача.
+fn details(ui: &mut Ui<'_>, t: &TransferView, note: &str) {
     let status = match t.status {
         Status::Offered | Status::Done if t.incoming => note.into(),
         Status::Offered => "Ждём, пока получатель примет".into(),
@@ -803,7 +827,6 @@ fn about(ui: &mut Ui<'_>, t: &TransferView, note: &str) {
         Status::Canceled | Status::Failed => t.reason.unwrap_or_default().into(),
     };
     ui.column().w_fill().gap(3).children(|ui| {
-        ui.text(&t.name).w_fill().font_semibold().truncate();
         ui.text(format_args!("{} · {}: {}", size(t), if t.incoming { "от" } else { "для" }, t.peer)).w_fill().text_sm().truncate();
         if !status.is_empty() { ui.text(status).w_fill().text_sm(); }
     });

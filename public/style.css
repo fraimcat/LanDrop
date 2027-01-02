@@ -188,11 +188,11 @@ button:disabled { color: var(--soft); cursor: default; }
 [data-view="offer"] .actions { grid-column: 1 / -1; margin-top: 1rem; }
 [data-view="offer"] button { flex: 1; }
 [data-view="offer"] .cancel { background: color-mix(in srgb, var(--ink) 9%, transparent); }
-[data-view="ended"] { border-radius: 0; }
+[data-view="ended"] { overflow: visible; border-radius: 0; }
 [data-view="ended"] :is(canvas, .photo) { width: 3rem; height: 3rem; border-radius: 0.75rem; }
 [data-view="ended"]:not([data-status="done"]) :is(canvas, .photo) { opacity: 0.3; filter: grayscale(1); }
 [data-status="failed"] .status { color: var(--error); }
-.again { grid-area: 1 / 3; min-height: 2.75rem; padding: 0.5rem 1rem; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.again { grid-area: 1 / 3; align-self: end; margin-top: 2.125rem; min-height: 2.75rem; padding: 0.5rem 1rem; background: color-mix(in srgb, var(--ink) 9%, transparent); }
 /* На телефоне длинная надпись не оставила бы места имени файла */
 .again .long { display: none; }
 @media (min-width: 30rem) { .again .long { display: inline; } .again .short { display: none; } }
@@ -201,7 +201,11 @@ button:disabled { color: var(--soft); cursor: default; }
 .message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; padding: 1rem; background: var(--raised); border-radius: 1.25rem; }
 .message .meta { color: var(--soft); }
 .message > .text, .message > .actions { grid-column: 1 / -1; }
-.message .hide { width: 2.75rem; margin: -0.625rem -0.625rem -0.625rem 0; padding: 0; background: none; color: var(--soft); font-size: 1.5rem; font-weight: 400; line-height: 1; }
+.message .hide { margin: -0.625rem -0.625rem -0.625rem 0; }
+/* Крестик в правом верхнем углу, «Повторить» под ним. */
+.transfer .hide { position: absolute; top: -0.625rem; right: -0.625rem; min-height: 2.75rem; }
+.transfer:has(.again[hidden])[data-view="ended"] .file-name { padding-right: 2rem; }
+:is(.message, .transfer) .hide { width: 2.75rem; padding: 0; background: none; color: var(--soft); font-size: 1.5rem; font-weight: 400; line-height: 1; }
 .hide::before { content: "×"; }
 .message .text { max-height: 16rem; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; user-select: text; }
 .message .actions { margin-top: 0.25rem; }
